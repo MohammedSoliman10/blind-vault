@@ -77,7 +77,8 @@ export default function ArenaPage() {
   const [quoteBalance, setQuoteBalance] = useState<number>(0);
   const [targetBalance, setTargetBalance] = useState<number>(0);
 
-  const hydrateOnChainState = async (actor: string) => {
+  const hydrateOnChainState = async (actor: string): Promise<number | null> => {
+    let usdcBalance: number | null = null;
     try {
       const conn = getSolanaConnection();
       const vaultPda = new PublicKey(getDemoAddresses().vault);
@@ -151,6 +152,7 @@ export default function ArenaPage() {
           const userAta = getAssociatedTokenAddressSync(usdcMint, new PublicKey(actor));
           const ataBal = await conn.getTokenAccountBalance(userAta);
           if (ataBal.value.uiAmount !== null) {
+            usdcBalance = ataBal.value.uiAmount;
             setDemoBalance(ataBal.value.uiAmount);
             setGuestDemoBalance(ataBal.value.uiAmount);
           }
@@ -159,6 +161,7 @@ export default function ArenaPage() {
     } catch (err) {
       console.warn("On-chain hydration warning:", err);
     }
+    return usdcBalance;
   };
 
   useEffect(() => {
@@ -282,9 +285,19 @@ export default function ArenaPage() {
       const session = getOrCreateGuestWallet();
       const res = await requestDemoFaucet(session.publicKey);
       if (res.success) {
-        // Always re-read the on-chain balance instead of trusting an optimistic value,
-        // so a repeat (idempotent) faucet click cannot make the UI flicker up and back down.
-        await hydrateOnChainState(guestPubkey);
+        // Re-read the on-chain balance (retry a few times after a real mint, since RPCs can lag).
+        let balance = await hydrateOnChainState(guestPubkey);
+        if (res.signature && !res.alreadyGranted) {
+          for (let i = 0; i < 5; i++) {
+            await new Promise((r) => setTimeout(r, 1000));
+            balance = await hydrateOnChainState(guestPubkey);
+          }
+        }
+        // Fallback: if on-chain reads never reflected the mint, use the cached optimistic value.
+        if (balance === null && res.newBalance !== undefined) {
+          setDemoBalance(res.newBalance);
+          setGuestDemoBalance(res.newBalance);
+        }
         emitArenaEvent({
           eventType: "GUEST_FAUCET",
           status: "SUCCESS",
