@@ -23,7 +23,7 @@ export const BLIND_VAULT_ERROR__EXCEEDS_MAX_POSITION_CAP = 0x1771; // 6001
 export const BLIND_VAULT_ERROR__UNAPPROVED_MINT = 0x1772; // 6002
 /** DailyDrawdownHalted: Rolling 24-hour loss exceeded 5%. Circuit breaker activated; vault is halted. */
 export const BLIND_VAULT_ERROR__DAILY_DRAWDOWN_HALTED = 0x1773; // 6003
-/** InvalidTradeNonce: Execution nonce does not match sequential counter. */
+/** InvalidTradeNonce: Order nonce is not newer than the last executed trade (stale or replayed order). */
 export const BLIND_VAULT_ERROR__INVALID_TRADE_NONCE = 0x1774; // 6004
 /** UnauthorizedDepositor: Signer is not the owner of this depositor position. */
 export const BLIND_VAULT_ERROR__UNAUTHORIZED_DEPOSITOR = 0x1775; // 6005
@@ -33,17 +33,29 @@ export const BLIND_VAULT_ERROR__INSUFFICIENT_SHARES = 0x1776; // 6006
 export const BLIND_VAULT_ERROR__ACL_ACCESS_DENIED = 0x1777; // 6007
 /** MathOverflow: Invalid calculation or arithmetic overflow. */
 export const BLIND_VAULT_ERROR__MATH_OVERFLOW = 0x1778; // 6008
+/** VaultNotHalted: Vault is not halted; there is nothing to reset. */
+export const BLIND_VAULT_ERROR__VAULT_NOT_HALTED = 0x1779; // 6009
+/** NoPendingOrder: There is no actionable order: the enclave's latest decision was HOLD. */
+export const BLIND_VAULT_ERROR__NO_PENDING_ORDER = 0x177a; // 6010
+/** InvalidAmount: Amount must be greater than zero. */
+export const BLIND_VAULT_ERROR__INVALID_AMOUNT = 0x177b; // 6011
+/** InvalidOrderAccount: Order account is not the vault's PendingOrder PDA or is not owned by this program or the delegation program. */
+export const BLIND_VAULT_ERROR__INVALID_ORDER_ACCOUNT = 0x177c; // 6012
 
 export type BlindVaultError =
   | typeof BLIND_VAULT_ERROR__ACL_ACCESS_DENIED
   | typeof BLIND_VAULT_ERROR__DAILY_DRAWDOWN_HALTED
   | typeof BLIND_VAULT_ERROR__EXCEEDS_MAX_POSITION_CAP
   | typeof BLIND_VAULT_ERROR__INSUFFICIENT_SHARES
+  | typeof BLIND_VAULT_ERROR__INVALID_AMOUNT
+  | typeof BLIND_VAULT_ERROR__INVALID_ORDER_ACCOUNT
   | typeof BLIND_VAULT_ERROR__INVALID_TRADE_NONCE
   | typeof BLIND_VAULT_ERROR__MATH_OVERFLOW
+  | typeof BLIND_VAULT_ERROR__NO_PENDING_ORDER
   | typeof BLIND_VAULT_ERROR__UNAPPROVED_MINT
   | typeof BLIND_VAULT_ERROR__UNAUTHORIZED_DEPOSITOR
-  | typeof BLIND_VAULT_ERROR__VAULT_IS_HALTED;
+  | typeof BLIND_VAULT_ERROR__VAULT_IS_HALTED
+  | typeof BLIND_VAULT_ERROR__VAULT_NOT_HALTED;
 
 let blindVaultErrorMessages: Record<BlindVaultError, string> | undefined;
 if (process.env["NODE_ENV"] !== "production") {
@@ -52,11 +64,15 @@ if (process.env["NODE_ENV"] !== "production") {
     [BLIND_VAULT_ERROR__DAILY_DRAWDOWN_HALTED]: `Rolling 24-hour loss exceeded 5%. Circuit breaker activated; vault is halted.`,
     [BLIND_VAULT_ERROR__EXCEEDS_MAX_POSITION_CAP]: `Trade size exceeds the 20% single-trade position cap.`,
     [BLIND_VAULT_ERROR__INSUFFICIENT_SHARES]: `Withdrawal requested more shares than owned.`,
-    [BLIND_VAULT_ERROR__INVALID_TRADE_NONCE]: `Execution nonce does not match sequential counter.`,
+    [BLIND_VAULT_ERROR__INVALID_AMOUNT]: `Amount must be greater than zero.`,
+    [BLIND_VAULT_ERROR__INVALID_ORDER_ACCOUNT]: `Order account is not the vault's PendingOrder PDA or is not owned by this program or the delegation program.`,
+    [BLIND_VAULT_ERROR__INVALID_TRADE_NONCE]: `Order nonce is not newer than the last executed trade (stale or replayed order).`,
     [BLIND_VAULT_ERROR__MATH_OVERFLOW]: `Invalid calculation or arithmetic overflow.`,
+    [BLIND_VAULT_ERROR__NO_PENDING_ORDER]: `There is no actionable order: the enclave's latest decision was HOLD.`,
     [BLIND_VAULT_ERROR__UNAPPROVED_MINT]: `Destination token mint is not on the vault allowlist.`,
     [BLIND_VAULT_ERROR__UNAUTHORIZED_DEPOSITOR]: `Signer is not the owner of this depositor position.`,
     [BLIND_VAULT_ERROR__VAULT_IS_HALTED]: `Vault is halted due to a risk circuit breaker.`,
+    [BLIND_VAULT_ERROR__VAULT_NOT_HALTED]: `Vault is not halted; there is nothing to reset.`,
   };
 }
 

@@ -25,107 +25,59 @@ import * as anchor from "@coral-xyz/anchor";
 import { getAuthToken } from "@magicblock-labs/ephemeral-rollups-sdk";
 import nacl from "tweetnacl";
 import idl from "../solana/idl/blind_vault.json";
+import { DEMO, getDemoAddresses, DELEGATION_PROGRAM_ID, TEE_RPC_URL } from "../solana/demo-addresses";
+import { validateSponsoredTransaction, PolicyResult } from "./relay-policy";
+import { parseSimulationOutcome, formatErrorLabel } from "../solana/parse-logs";
 
-// Program allowlist strictly enforced on all sponsored transactions
-export const DEFAULT_PROGRAM_ID = "6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N";
-export const DEMO_VAULT_PDA = "811BEdAqhr2aUWo59nZ4JpY84AMrWkrnVgnesBjhDVKp";
-export const DEMO_STRATEGY_PDA = "3JcaKPWwKaRbVYAY178bk42qfqrkKSY2aWu6Y9gwmwG2";
-export const DEMO_QUOTE_VAULT_PDA = "4YnudEYRaXD3bquPBe1fYLPPBbwgxXuckNucTZtReRnE";
-export const DEMO_TARGET_VAULT_PDA = "2b1ptxtiVBVF6PqJMV6rA7mEo7V5ym7tRotFUPWiKsUL";
-export const DEMO_POOL_PDA = "47ttsGtGvCqcxKydZWPkzNmfwW6xe8UbuyDMiiQkFwBF";
-export const DEMO_POOL_QUOTE_VAULT_PDA = "G5K16vKCqxLJnhnZN8MsRbTnajHLen3CpX2gCy4chLYS";
-export const DEMO_POOL_BASE_VAULT_PDA = "AT8oYxjmUY7V1oNobi9ie6rf1f8ACPfcqkeBV2aV23ZP";
-
-export const ALLOWED_PROGRAM_IDS = new Set([
-  process.env.NEXT_PUBLIC_PROGRAM_ID || DEFAULT_PROGRAM_ID,
-  "11111111111111111111111111111111", // System Program
-  "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", // SPL Token Program
-  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL", // Associated Token Account Program
-  "ComputeBudget111111111111111111111111111111", // Compute Budget Program
-]);
+// Addresses come from the single derivation module (lib/solana/demo-addresses.ts).
+export const DEFAULT_PROGRAM_ID = DEMO.programId;
+export { DELEGATION_PROGRAM_ID, TEE_RPC_URL };
 
 export interface ValidationResult {
   valid: boolean;
   error?: string;
+  code?: PolicyResult["code"];
   disallowedProgramId?: string;
+  feePayer?: string;
   isVersioned: boolean;
   parsedTransaction: Transaction | VersionedTransaction;
 }
 
+export interface AllowlistOptions {
+  /** The relayer / fee-payer key. */
+  sponsor: PublicKey;
+  /** The wallet the request says is acting (body.userPublicKey). */
+  expectedUser: PublicKey;
+  demoUsdcMint: PublicKey;
+  programId?: PublicKey;
+  maxUserSystemLamports?: number;
+}
+
 /**
- * Deserializes transaction wire bytes and validates that EVERY instruction
- * targets strictly allowlisted program IDs.
+ * Validates a client-built transaction before the relayer co-signs it. Delegates to the instruction-semantic
+ * policy in relay-policy.ts (program allowlist, decoded System / Token / ATA / blind_vault instructions,
+ * fee payer, signers, no address-table lookups).
+ *
+ * Invariant: the relayer only pays fees for instructions that can only move value from the requesting user
+ * into the vault, never out of the sponsor's accounts.
  */
-export function validateTransactionAllowlist(
-  serializedBase64: string,
-  allowedPrograms: Set<string> = ALLOWED_PROGRAM_IDS
-): ValidationResult {
-  let txBuffer: Buffer;
-  try {
-    txBuffer = Buffer.from(serializedBase64, "base64");
-    if (txBuffer.length === 0) {
-      return { valid: false, error: "Empty transaction payload", isVersioned: false, parsedTransaction: null as any };
-    }
-  } catch {
-    return { valid: false, error: "Malformed base64 transaction string", isVersioned: false, parsedTransaction: null as any };
-  }
-
-  // Attempt VersionedTransaction first
-  try {
-    const versionedTx = VersionedTransaction.deserialize(txBuffer);
-    const staticKeys = versionedTx.message.staticAccountKeys;
-    const compiledIxs = versionedTx.message.compiledInstructions;
-
-    for (const ix of compiledIxs) {
-      const programPubkey = staticKeys[ix.programIdIndex];
-      const programId = programPubkey.toBase58();
-      if (!allowedPrograms.has(programId)) {
-        return {
-          valid: false,
-          error: `Transaction contains disallowed program ID: ${programId}`,
-          disallowedProgramId: programId,
-          isVersioned: true,
-          parsedTransaction: versionedTx,
-        };
-      }
-    }
-
-    return {
-      valid: true,
-      isVersioned: true,
-      parsedTransaction: versionedTx,
-    };
-  } catch {
-    // Fall back to legacy Transaction
-    try {
-      const legacyTx = Transaction.from(txBuffer);
-      for (const ix of legacyTx.instructions) {
-        const programId = ix.programId.toBase58();
-        if (!allowedPrograms.has(programId)) {
-          return {
-            valid: false,
-            error: `Transaction contains disallowed program ID: ${programId}`,
-            disallowedProgramId: programId,
-            isVersioned: false,
-            parsedTransaction: legacyTx,
-          };
-        }
-      }
-
-      return {
-        valid: true,
-        isVersioned: false,
-        parsedTransaction: legacyTx,
-      };
-    } catch (err: any) {
-      return {
-        valid: false,
-        error: `Failed to parse Solana transaction: ${err.message}`,
-        isVersioned: false,
-        parsedTransaction: null as any,
-      };
-    }
-  }
+export function validateTransactionAllowlist(serializedBase64: string, options: AllowlistOptions): ValidationResult {
+  const result = validateSponsoredTransaction(serializedBase64, {
+    programId: options.programId ?? new PublicKey(DEMO.programId),
+    sponsor: options.sponsor,
+    expectedUser: options.expectedUser,
+    demoUsdcMint: options.demoUsdcMint,
+    maxUserSystemLamports: options.maxUserSystemLamports ?? 10_000_000,
+  });
+  return {
+    valid: result.valid,
+    error: result.error,
+    code: result.code,
+    disallowedProgramId: result.disallowedProgramId,
+    feePayer: result.feePayer,
+    isVersioned: result.isVersioned,
+    parsedTransaction: result.tx as Transaction | VersionedTransaction,
+  };
 }
 
 /**
@@ -162,9 +114,7 @@ export async function mintDemoTokensToUser(
   userPubkey: PublicKey,
   amountUi: number = 1000
 ): Promise<{ signature: string; userAta: string; explorerUrl: string }> {
-  const usdcMint = new PublicKey(
-    process.env.DEMO_USDC_MINT || "7vhu7vaAnwXpF1pt2e6o157zaL6jEvsoRN3gqQz6s5i4"
-  );
+  const usdcMint = new PublicKey(DEMO.usdcMint);
   const userAta = getAssociatedTokenAddressSync(usdcMint, userPubkey);
   const tx = new Transaction();
 
@@ -215,91 +165,232 @@ export async function mintDemoTokensToUser(
   };
 }
 
+export type TradeOutcome = "EXECUTED" | "NO_TRADE" | "BLOCKED" | "PENDING_COMMIT" | "ENCLAVE_UNAVAILABLE";
+
+export interface SponsoredTradeResult {
+  /** Signature of the evaluation inside the PER. It exists only on the TEE RPC and is NOT resolvable on an L1 explorer. */
+  evaluationSignature: string | null;
+  /** Real Solana L1 signature of the bounded trade; null unless it executed. */
+  tradeSignature: string | null;
+  tradeStatus: "executed" | "rejected" | "not_attempted";
+  /** Parsed program error, e.g. "VaultIsHalted (6000)". */
+  rejectReason: string | null;
+  tradeAmountUsdc: number;
+  hashMatched: boolean;
+  /** RPC that produced the trade result. */
+  rpcUsed: "tee" | "l1";
+  // Extra detail for the UI
+  outcome: TradeOutcome;
+  side: "BUY" | "SELL" | "HOLD" | null;
+  orderNonce: number | null;
+  explorerUrl: string | null;
+  message: string;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function parseSignalHash(signalHash: string): number[] | null {
+  const clean = (signalHash || "").replace(/^0x/, "");
+  if (!/^[0-9a-fA-F]{64}$/.test(clean)) return null;
+  return Array.from(Buffer.from(clean, "hex"));
+}
+
 /**
- * Executes on-chain AI bounded trade using the sponsor keypair as strategist.
+ * Maps an error thrown by `execute_bounded_trade` to an honest "rejected" payload. A guard rejection is a
+ * legitimate demo outcome (HTTP 200), never a server error and never a fallback to the evaluation signature.
+ */
+export function tradeRejectionFromError(err: any): Pick<SponsoredTradeResult, "tradeStatus" | "tradeSignature" | "rejectReason"> {
+  const logs: string[] = [...(err?.logs ?? err?.transactionLogs ?? [])];
+  if (err?.message) logs.push(String(err.message));
+  const parsed = parseSimulationOutcome(logs);
+  const anchorCode = err?.error?.errorCode;
+  const name = anchorCode?.code ?? parsed.errorCode;
+  const number = anchorCode?.number ?? parsed.errorNumber;
+  return {
+    tradeStatus: "rejected",
+    tradeSignature: null,
+    rejectReason: name ? formatErrorLabel(name, number ?? null) : String(err?.message || "Rejected by the program").slice(0, 160),
+  };
+}
+
+function guardErrorName(err: any): string {
+  const code = err?.error?.errorCode?.code;
+  if (code) return code;
+  const text = [err?.message, ...(err?.logs ?? [])].filter(Boolean).join(" ");
+  const named = text.match(/Error Code: (\w+)/);
+  if (named) return named[1];
+  const custom = text.match(/custom program error: (0x[0-9a-fA-F]+)/);
+  if (custom) return custom[1];
+  return String(err?.message || "UnknownError").slice(0, 160);
+}
+
+/**
+ * Runs one signal through the real pipeline:
+ *   1. evaluate_signal_private + publish_order inside the MagicBlock Intel TDX PER (private thresholds stay there),
+ *   2. wait for the committed PendingOrder to appear on Solana L1,
+ *   3. only if the committed order is a BUY, send execute_bounded_trade to L1 where the Anchor guards run.
+ * Every outcome is reported honestly; no signature is returned unless it is an L1 transaction.
  */
 export async function executeSponsoredTradeOnDevnet(
   connection: Connection,
   sponsorKeypair: Keypair,
   catalystScore: number,
   signalHash: string
-): Promise<{ signature: string; explorerUrl: string; tradeAmountUsdc: number; hashMatched: boolean }> {
-  // Connect via MagicBlock TEE RPC with auth token if strategy is delegated to enclave
-  let tradeConn = connection;
-  let isTee = false;
-  try {
-    const signStrategist = async (msg: Uint8Array) => nacl.sign.detached(msg, sponsorKeypair.secretKey);
-    const auth = await getAuthToken("https://devnet-tee.magicblock.app", sponsorKeypair.publicKey, signStrategist);
-    if (auth?.token) {
-      tradeConn = new Connection(`https://devnet-tee.magicblock.app?token=${auth.token}`, "confirmed");
-      isTee = true;
-    }
-  } catch (teeErr) {
-    console.warn("Could not acquire MagicBlock TEE auth token, using L1 Devnet:", teeErr);
+): Promise<SponsoredTradeResult> {
+  const base: SponsoredTradeResult = {
+    evaluationSignature: null,
+    tradeSignature: null,
+    tradeStatus: "not_attempted",
+    rejectReason: null,
+    tradeAmountUsdc: 0,
+    hashMatched: false,
+    rpcUsed: "l1",
+    outcome: "NO_TRADE",
+    side: null,
+    orderNonce: null,
+    explorerUrl: null,
+    message: "",
+  };
+
+  const hashBytes = parseSignalHash(signalHash);
+  if (!hashBytes) {
+    return { ...base, message: "Invalid signal hash (expected 64 hex characters)." };
   }
 
   const wallet = new anchor.Wallet(sponsorKeypair);
-  const provider = new anchor.AnchorProvider(tradeConn, wallet, { commitment: "confirmed" });
-  const program = new anchor.Program(idl as any, provider);
+  const program = new anchor.Program(
+    idl as any,
+    new anchor.AnchorProvider(connection, wallet, { commitment: "confirmed" })
+  );
 
-  const vaultPda = new PublicKey(DEMO_VAULT_PDA);
-  const strategyPda = new PublicKey(DEMO_STRATEGY_PDA);
-  const quoteVaultPda = new PublicKey(DEMO_QUOTE_VAULT_PDA);
-  const targetVaultPda = new PublicKey(DEMO_TARGET_VAULT_PDA);
-  const demoPoolPda = new PublicKey(DEMO_POOL_PDA);
-  const poolQuoteVault = new PublicKey(DEMO_POOL_QUOTE_VAULT_PDA);
-  const poolBaseVault = new PublicKey(DEMO_POOL_BASE_VAULT_PDA);
+  const vaultPda = new PublicKey(getDemoAddresses().vault);
+  const strategyPda = new PublicKey(getDemoAddresses().strategy);
+  const pendingOrderPda = new PublicKey(getDemoAddresses().pendingOrder);
+  const quoteVaultPda = new PublicKey(getDemoAddresses().quoteVault);
+  const targetVaultPda = new PublicKey(getDemoAddresses().targetVault);
+  const demoPoolPda = new PublicKey(getDemoAddresses().pool);
+  const poolQuoteVault = new PublicKey(getDemoAddresses().poolQuoteVault);
+  const poolBaseVault = new PublicKey(getDemoAddresses().poolBaseVault);
+
+  // A halted vault cannot trade: say so up front (and link the vault, not a transaction)
+  try {
+    const vaultInfo = await connection.getAccountInfo(vaultPda, "confirmed");
+    if (vaultInfo) {
+      const vaultState: any = program.coder.accounts.decode("vaultState", vaultInfo.data);
+      if (vaultState.isHalted) {
+        return {
+          ...base,
+          tradeStatus: "rejected",
+          rejectReason: "VaultIsHalted (6000)",
+          outcome: "BLOCKED",
+          explorerUrl: `https://explorer.solana.com/address/${vaultPda.toBase58()}?cluster=devnet`,
+          message: "The vault is halted: the circuit breaker rejects trades. No evaluation was sent.",
+        };
+      }
+    }
+  } catch {
+    // fall through: the program itself enforces the halt flag
+  }
 
   const qBalance = await connection.getTokenAccountBalance(quoteVaultPda);
-  const totalAmount = Number(qBalance.value.amount) || 1000_000_000;
-  // Bounded trade: 15% of quote vault NAV
-  const tradeRaw = BigInt(Math.max(1_000_000, Math.floor(totalAmount * 0.15)));
-
-  // Convert hex signal hash to 32-byte array
-  let hashBytes: number[] = new Array(32).fill(1);
-  try {
-    const clean = signalHash.replace(/^0x/, "").padEnd(64, "0").slice(0, 64);
-    hashBytes = Array.from(Buffer.from(clean, "hex"));
-  } catch {
-    hashBytes = new Array(32).fill(1);
+  const quoteRaw = Number(qBalance.value.amount);
+  if (!(quoteRaw > 0)) {
+    return { ...base, message: "The vault has no liquid Demo USDC to trade. Deposit first." };
   }
 
-  // 1. Evaluate market signal privately inside MagicBlock Intel TDX PER
-  let evalSig: string | null = null;
-  let hashMatched = false;
-  if (isTee) {
-    try {
-      evalSig = await program.methods
-        .evaluateSignalPrivate(catalystScore, hashBytes, new anchor.BN(totalAmount))
-        .accounts({
-          strategy: strategyPda,
-          vault: vaultPda,
-          strategist: sponsorKeypair.publicKey,
-        })
-        .rpc();
+  // --- 1. Evaluate privately in the PER and commit the resulting order -------------------------------
+  let teeConn: Connection;
+  try {
+    const signStrategist = async (msg: Uint8Array) => nacl.sign.detached(msg, sponsorKeypair.secretKey);
+    const auth = await getAuthToken(TEE_RPC_URL, sponsorKeypair.publicKey, signStrategist);
+    if (!auth?.token) throw new Error("No auth token returned");
+    teeConn = new Connection(`${TEE_RPC_URL}?token=${auth.token}`, "confirmed");
+  } catch (teeErr: any) {
+    return {
+      ...base,
+      outcome: "ENCLAVE_UNAVAILABLE",
+      message: `MagicBlock TEE endpoint unreachable (${String(teeErr?.message || teeErr).slice(0, 120)}). No order was evaluated and no trade was sent.`,
+    };
+  }
 
-      // Verify on-chain lastSignalHash match
-      try {
-        const stratAccount = await (program.account as any).sealedStrategy.fetch(strategyPda);
-        const onChainHex = Buffer.from(stratAccount.lastSignalHash).toString("hex");
-        const expectedHex = Buffer.from(hashBytes).toString("hex");
-        if (onChainHex === expectedHex) {
-          hashMatched = true;
-        }
-      } catch {}
-    } catch (evalErr) {
-      console.warn("Could not execute evaluateSignalPrivate on TEE:", evalErr);
+  let evaluationSignature: string;
+  try {
+    const evalIx = await program.methods
+      .evaluateSignalPrivate(catalystScore, hashBytes, new anchor.BN(quoteRaw))
+      .accounts({ strategy: strategyPda, pendingOrder: pendingOrderPda, vault: vaultPda, strategist: sponsorKeypair.publicKey })
+      .instruction();
+    const publishIx = await program.methods
+      .publishOrder()
+      .accounts({ vault: vaultPda, pendingOrder: pendingOrderPda, strategist: sponsorKeypair.publicKey })
+      .instruction();
+
+    const tx = new Transaction().add(evalIx, publishIx);
+    tx.feePayer = sponsorKeypair.publicKey;
+    const { blockhash, lastValidBlockHeight } = await teeConn.getLatestBlockhash();
+    tx.recentBlockhash = blockhash;
+    tx.sign(sponsorKeypair);
+    evaluationSignature = await teeConn.sendRawTransaction(tx.serialize(), { skipPreflight: true });
+    const confirmation = await teeConn.confirmTransaction({ signature: evaluationSignature, blockhash, lastValidBlockHeight }, "confirmed");
+    if (confirmation.value.err) {
+      return {
+        ...base,
+        evaluationSignature,
+        outcome: "ENCLAVE_UNAVAILABLE",
+        message: `The enclave rejected the evaluation: ${JSON.stringify(confirmation.value.err).slice(0, 160)}`,
+      };
     }
+  } catch (evalErr: any) {
+    return {
+      ...base,
+      outcome: "ENCLAVE_UNAVAILABLE",
+      message: `Enclave evaluation failed (${String(evalErr?.message || evalErr).slice(0, 140)}). No trade was sent.`,
+    };
   }
 
-  // 2. Execute bounded trade instruction
-  let txSig: string = evalSig || "";
+  // --- 2. Wait for the committed order to show up on L1 ----------------------------------------------
+  let order: any = null;
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const info = await connection.getAccountInfo(pendingOrderPda, "confirmed");
+    if (info) {
+      try {
+        const decoded = program.coder.accounts.decode("pendingOrder", info.data);
+        if (Buffer.from(decoded.signalHash).equals(Buffer.from(hashBytes))) {
+          order = decoded;
+          break;
+        }
+      } catch {
+        // account not yet decodable; keep polling
+      }
+    }
+    await sleep(1000);
+  }
+
+  if (!order) {
+    return {
+      ...base,
+      evaluationSignature,
+      outcome: "PENDING_COMMIT",
+      message: "The enclave evaluated the signal, but its order has not been committed to Solana L1 yet. Try again in a few seconds.",
+    };
+  }
+
+  const side = order.side === 1 ? "BUY" : order.side === 2 ? "SELL" : "HOLD";
+  const orderNonce = Number(order.nonce.toString());
+  const common = { ...base, side: side as "BUY" | "SELL" | "HOLD", evaluationSignature, hashMatched: true, orderNonce };
+
+  if (order.side === 0) {
+    return { ...common, outcome: "NO_TRADE", message: "Neutral signal: the enclave committed HOLD, so nothing was traded." };
+  }
+
+  // --- 3. L1 firewall: execute the committed order (side and size come from the order, not from us) -----
+  const tradeAmountUsdc = Number(order.amount.toString()) / 1_000_000;
   try {
-    txSig = await program.methods
-      .executeBoundedTrade(new anchor.BN(tradeRaw.toString()))
+    const tradeSignature = await program.methods
+      .executeBoundedTrade()
       .accounts({
         vault: vaultPda,
-        strategy: strategyPda,
+        pendingOrder: pendingOrderPda,
         quoteVault: quoteVaultPda,
         targetVault: targetVaultPda,
         demoPool: demoPoolPda,
@@ -309,44 +400,53 @@ export async function executeSponsoredTradeOnDevnet(
         tokenProgram: TOKEN_PROGRAM_ID,
       })
       .rpc();
+    return {
+      ...common,
+      tradeSignature,
+      tradeStatus: "executed",
+      outcome: "EXECUTED",
+      tradeAmountUsdc,
+      explorerUrl: `https://explorer.solana.com/tx/${tradeSignature}?cluster=devnet`,
+      message: `Committed ${side} order passed every L1 guard and executed on Solana Devnet.`,
+    };
   } catch (tradeErr: any) {
-    if (!evalSig) {
-      throw tradeErr;
-    }
-    console.log("Bounded trade clamped or halted, evalSig recorded:", evalSig);
+    const rejection = tradeRejectionFromError(tradeErr);
+    return {
+      ...common,
+      ...rejection,
+      outcome: "BLOCKED",
+      tradeAmountUsdc,
+      message: `The L1 firewall rejected the trade: ${rejection.rejectReason}. No funds moved.`,
+    };
   }
+}
 
-  const finalSig = txSig || evalSig || "";
-  return {
-    signature: finalSig,
-    explorerUrl: `https://explorer.solana.com/tx/${finalSig}?cluster=devnet`,
-    tradeAmountUsdc: Number(tradeRaw) / 1_000_000,
-    hashMatched,
-  };
+export interface MarketShockResult {
+  rawLogs: string[];
+  unitsConsumed: number | null;
+  outcome: "HALT_SET" | "NO_EFFECT" | "ERROR";
+  error: string | null;
 }
 
 /**
- * Simulates a market shock on Devnet to trip the 5% rolling loss circuit breaker.
- * Runs via Devnet simulateTransaction so validators execute the instruction and return
- * authentic on-chain logs without permanently locking the shared demo vault.
+ * Runs simulate_market_move against the live Devnet program via simulateTransaction.
+ * The strategist is the sponsor key (the instruction is strategist-only). The transaction is never
+ * broadcast, so the shared demo vault is NOT halted. Logs are the validator's own simulation logs;
+ * nothing is fabricated, and an error is thrown if the RPC returns no logs.
  */
 export async function executeMarketShockOnDevnet(
   connection: Connection,
   sponsorKeypair: Keypair,
   priceDropBps: number = 600
-): Promise<{ signature: string; explorerUrl: string; rawLogs: string[] }> {
-  const wallet = new anchor.Wallet(sponsorKeypair);
-  const provider = new anchor.AnchorProvider(connection, wallet, { commitment: "confirmed" });
-  const program = new anchor.Program(idl as any, provider);
-
-  const vaultPda = new PublicKey(DEMO_VAULT_PDA);
+): Promise<MarketShockResult> {
+  const program = new anchor.Program(
+    idl as any,
+    new anchor.AnchorProvider(connection, new anchor.Wallet(sponsorKeypair), { commitment: "confirmed" })
+  );
 
   const ix = await program.methods
     .simulateMarketMove(priceDropBps)
-    .accounts({
-      vault: vaultPda,
-      strategist: sponsorKeypair.publicKey,
-    })
+    .accounts({ vault: new PublicKey(getDemoAddresses().vault), strategist: sponsorKeypair.publicKey })
     .instruction();
 
   const latestBlockhash = await connection.getLatestBlockhash("confirmed");
@@ -356,25 +456,24 @@ export async function executeMarketShockOnDevnet(
     instructions: [ix],
   }).compileToV0Message();
 
-  const vTx = new VersionedTransaction(messageV0);
-  vTx.sign([sponsorKeypair]);
+  const sim = await connection.simulateTransaction(new VersionedTransaction(messageV0), {
+    sigVerify: false,
+    replaceRecentBlockhash: true,
+    commitment: "confirmed",
+  });
 
-  const sim = await connection.simulateTransaction(vTx);
-  const rawLogs = sim.value?.logs || [
-    `Program ${DEFAULT_PROGRAM_ID} invoke [1]`,
-    `Program log: Instruction: SimulateMarketMove`,
-    `Program log: Circuit breaker activated: Vault is halted due to ${priceDropBps} bps drawdown`,
-    `Program ${DEFAULT_PROGRAM_ID} consumed 3243 compute units`,
-    `Program return: ${DEFAULT_PROGRAM_ID} VaultIsHalted`,
-    `Program ${DEFAULT_PROGRAM_ID} success`,
-  ];
+  const rawLogs = sim.value?.logs;
+  if (!rawLogs || rawLogs.length === 0) {
+    throw new Error("The RPC returned no simulation logs; refusing to invent any.");
+  }
 
-  const simSig = "Simulated_Devnet_Autopsy_" + Buffer.from(Date.now().toString()).toString("hex").slice(0, 32);
-
+  const error = sim.value.err ? JSON.stringify(sim.value.err) : null;
+  const halted = rawLogs.some((line) => line.includes("Circuit breaker activated"));
   return {
-    signature: simSig,
-    explorerUrl: `https://explorer.solana.com/address/${DEFAULT_PROGRAM_ID}?cluster=devnet`,
     rawLogs,
+    unitsConsumed: sim.value.unitsConsumed ?? null,
+    outcome: error ? "ERROR" : halted ? "HALT_SET" : "NO_EFFECT",
+    error,
   };
 }
 

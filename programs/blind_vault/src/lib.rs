@@ -3,14 +3,85 @@ pub mod state;
 
 use anchor_lang::prelude::*;
 use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
-use ephemeral_rollups_sdk::anchor::{commit, delegate};
+use ephemeral_rollups_sdk::anchor::{commit, delegate, ephemeral};
 use ephemeral_rollups_sdk::cpi::DelegateConfig;
+use ephemeral_rollups_sdk::ephem::{commit_accounts, commit_and_undelegate_accounts};
 
 pub use errors::CustomError;
 pub use state::*;
 
 declare_id!("6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N");
 
+/// MagicBlock delegation program. Delegated accounts keep their data but change owner to this program on L1.
+pub const DELEGATION_PROGRAM_ID: Pubkey = pubkey!("DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh");
+
+/// Reads the vault's PendingOrder from L1 whether it is owned by this program (undelegated)
+/// or by the delegation program (delegated and committed from the enclave).
+fn load_pending_order(info: &AccountInfo) -> Result<PendingOrder> {
+    require!(
+        info.owner == &crate::ID || info.owner == &DELEGATION_PROGRAM_ID,
+        CustomError::InvalidOrderAccount
+    );
+    let data = info.try_borrow_data()?;
+    PendingOrder::try_deserialize(&mut &data[..])
+}
+
+/// Virtual shares / assets (1 share / 1 USDC at 6 decimals). They make the first-depositor "donation" attack
+/// unprofitable: an attacker cannot inflate the share price by donating to the vault.
+pub const VIRTUAL_SHARES: u128 = 1_000_000;
+pub const VIRTUAL_ASSETS: u128 = 1_000_000;
+
+/// Single NAV formula used by deposit, withdraw, trade sizing and the breaker:
+/// quote balance + target balance valued at the demo pool's spot price (quote units).
+pub fn compute_nav(quote_balance: u64, target_balance: u64, pool_quote: u64, pool_base: u64) -> Result<u64> {
+    let target_value = if pool_base > 0 {
+        (target_balance as u128)
+            .checked_mul(pool_quote as u128)
+            .ok_or(CustomError::MathOverflow)?
+            .checked_div(pool_base as u128)
+            .ok_or(CustomError::MathOverflow)?
+    } else {
+        0
+    };
+    let nav = (quote_balance as u128).checked_add(target_value).ok_or(CustomError::MathOverflow)?;
+    u64::try_from(nav).map_err(|_| error!(CustomError::MathOverflow))
+}
+
+/// Constant-product output for `amount_in` against (reserve_in, reserve_out) after the pool fee.
+/// Returns 0 for an empty pool or zero input.
+pub fn pool_swap_out(amount_in: u64, reserve_in: u64, reserve_out: u64, fee_bps: u16) -> Result<u64> {
+    if amount_in == 0 || reserve_in == 0 || reserve_out == 0 {
+        return Ok(0);
+    }
+    let after_fee = (amount_in as u128)
+        .checked_mul(10_000u128.checked_sub(fee_bps as u128).ok_or(CustomError::MathOverflow)?)
+        .ok_or(CustomError::MathOverflow)?
+        .checked_div(10_000)
+        .ok_or(CustomError::MathOverflow)?;
+    let out = after_fee
+        .checked_mul(reserve_out as u128)
+        .ok_or(CustomError::MathOverflow)?
+        .checked_div((reserve_in as u128).checked_add(after_fee).ok_or(CustomError::MathOverflow)?)
+        .ok_or(CustomError::MathOverflow)?;
+    u64::try_from(out).map_err(|_| error!(CustomError::MathOverflow))
+}
+
+#[event]
+pub struct BreakerTripped {
+    pub vault: Pubkey,
+    pub drawdown_bps: u64,
+    /// None when emitted from `simulate_market_move` (no pool accounts to price the target side).
+    pub nav: Option<u64>,
+}
+
+#[event]
+pub struct BreakerReset {
+    pub vault: Pubkey,
+    pub nav: u64,
+    pub timestamp: i64,
+}
+
+#[ephemeral]
 #[program]
 pub mod blind_vault {
     use super::*;
@@ -86,7 +157,9 @@ pub mod blind_vault {
         Ok(())
     }
 
-    /// 4. Evaluate market signal privately inside Intel TDX enclave and commit order to L1
+    /// 4. Evaluate market signal privately inside the Intel TDX enclave (PER).
+    /// The secret thresholds in SealedStrategy are only read here; the resulting order is written to the
+    /// public PendingOrder slot, which `publish_order` then commits to Solana L1.
     pub fn evaluate_signal_private(
         ctx: Context<EvaluateSignal>,
         catalyst_score: u8,
@@ -94,23 +167,40 @@ pub mod blind_vault {
         vault_nav: u64,
     ) -> Result<()> {
         let strategy = &mut ctx.accounts.strategy;
+        let order = &mut ctx.accounts.pending_order;
         strategy.last_signal_hash = signal_hash;
+        order.signal_hash = signal_hash;
 
         if catalyst_score >= strategy.buy_trigger_score {
-            strategy.pending_order_side = 1; // Buy
             let raw_amount = (vault_nav as u128)
                 .checked_mul(strategy.target_allocation_bps as u128)
                 .ok_or(CustomError::MathOverflow)?
                 .checked_div(10_000)
                 .ok_or(CustomError::MathOverflow)? as u64;
+            strategy.pending_order_side = 1; // Buy
             strategy.pending_order_amount = raw_amount;
             strategy.pending_nonce = strategy.pending_nonce.checked_add(1).ok_or(CustomError::MathOverflow)?;
+            order.side = 1;
+            order.amount = raw_amount;
+            order.nonce = order.nonce.checked_add(1).ok_or(CustomError::MathOverflow)?;
         } else if catalyst_score <= strategy.sell_trigger_score {
-            strategy.pending_order_side = 2; // Sell
-            strategy.pending_order_amount = 0;
+            // Sell: same notional (quote units) as a buy; the L1 firewall converts it to target tokens at pool price.
+            let raw_amount = (vault_nav as u128)
+                .checked_mul(strategy.target_allocation_bps as u128)
+                .ok_or(CustomError::MathOverflow)?
+                .checked_div(10_000)
+                .ok_or(CustomError::MathOverflow)? as u64;
+            strategy.pending_order_side = 2;
+            strategy.pending_order_amount = raw_amount;
             strategy.pending_nonce = strategy.pending_nonce.checked_add(1).ok_or(CustomError::MathOverflow)?;
+            order.side = 2;
+            order.amount = raw_amount;
+            order.nonce = order.nonce.checked_add(1).ok_or(CustomError::MathOverflow)?;
         } else {
             strategy.pending_order_side = 0; // Hold
+            strategy.pending_order_amount = 0;
+            order.side = 0;
+            order.amount = 0;
         }
 
         Ok(())
@@ -118,21 +208,24 @@ pub mod blind_vault {
 
     /// 5. Deposit quote tokens and receive sovereign pro-rata vault shares (Solana L1)
     pub fn deposit(ctx: Context<Deposit>, amount: u64) -> Result<()> {
-        require!(amount > 0, CustomError::MathOverflow);
+        require!(amount > 0, CustomError::InvalidAmount);
         let vault = &mut ctx.accounts.vault;
         let depositor_position = &mut ctx.accounts.depositor_position;
 
-        let current_quote_nav = ctx.accounts.quote_vault.amount;
-        let new_shares = if vault.total_shares == 0 || current_quote_nav == 0 {
-            amount
-        } else {
-            (amount as u128)
-                .checked_mul(vault.total_shares as u128)
-                .ok_or(CustomError::MathOverflow)?
-                .checked_div(current_quote_nav as u128)
-                .ok_or(CustomError::MathOverflow)? as u64
-        };
-        require!(new_shares > 0, CustomError::MathOverflow);
+        // Dual-asset NAV (quote + target at pool price) with virtual shares/assets (donation-attack resistant).
+        let nav = compute_nav(
+            ctx.accounts.quote_vault.amount,
+            ctx.accounts.target_vault.amount,
+            ctx.accounts.pool_quote_vault.amount,
+            ctx.accounts.pool_base_vault.amount,
+        )?;
+        let new_shares = (amount as u128)
+            .checked_mul((vault.total_shares as u128).checked_add(VIRTUAL_SHARES).ok_or(CustomError::MathOverflow)?)
+            .ok_or(CustomError::MathOverflow)?
+            .checked_div((nav as u128).checked_add(VIRTUAL_ASSETS).ok_or(CustomError::MathOverflow)?)
+            .ok_or(CustomError::MathOverflow)?;
+        let new_shares = u64::try_from(new_shares).map_err(|_| error!(CustomError::MathOverflow))?;
+        require!(new_shares > 0, CustomError::InvalidAmount);
 
         // Transfer quote tokens to vault
         token::transfer(
@@ -155,7 +248,7 @@ pub mod blind_vault {
         depositor_position.bump = ctx.bumps.depositor_position;
 
         vault.total_shares = vault.total_shares.checked_add(new_shares).ok_or(CustomError::MathOverflow)?;
-        let post_deposit_nav = ctx.accounts.quote_vault.amount.checked_add(amount).unwrap_or(amount);
+        let post_deposit_nav = nav.checked_add(amount).ok_or(CustomError::MathOverflow)?;
         if post_deposit_nav > vault.window_high_water_nav {
             vault.window_high_water_nav = post_deposit_nav;
         }
@@ -163,11 +256,14 @@ pub mod blind_vault {
         Ok(())
     }
 
-    /// 6. Execute bounded trade through Solana L1 Risk Firewall
-    pub fn execute_bounded_trade(ctx: Context<ExecuteBoundedTrade>, amount: u64) -> Result<()> {
+    /// 6. Execute the enclave-committed order through the Solana L1 Risk Firewall.
+    /// Side and size come from the committed PendingOrder (never from the caller): Buy swaps quote -> target,
+    /// Sell swaps target -> quote, Hold reverts. `order.amount` is a notional in quote units for both sides.
+    pub fn execute_bounded_trade(ctx: Context<ExecuteBoundedTrade>) -> Result<()> {
         let vault = &mut ctx.accounts.vault;
-        let strategy = &ctx.accounts.strategy;
         let demo_pool = &ctx.accounts.demo_pool;
+        let order = load_pending_order(&ctx.accounts.pending_order.to_account_info())?;
+        require_keys_eq!(order.vault, vault.key(), CustomError::InvalidOrderAccount);
 
         // Check 1: Circuit breaker halt guard
         require!(!vault.is_halted, CustomError::VaultIsHalted);
@@ -175,33 +271,26 @@ pub mod blind_vault {
         // Check 2: Target token allowlist guard
         require_keys_eq!(demo_pool.base_mint, vault.approved_target_mint, CustomError::UnapprovedMint);
 
-        // Check 3: Replay prevention nonce guard
-        require_eq!(strategy.pending_nonce, vault.trade_nonce + 1, CustomError::InvalidTradeNonce);
+        // Check 3: Replay prevention. The order nonce must be strictly newer than the last executed order.
+        // Orders only come from the enclave-committed PendingOrder; a HOLD decision has nothing to execute.
+        require!(order.nonce > vault.trade_nonce, CustomError::InvalidTradeNonce);
+        require!(order.side == 1 || order.side == 2, CustomError::NoPendingOrder);
+        require!(order.amount > 0, CustomError::InvalidAmount);
 
-        // Check 4: Calculate NAV and enforce single-trade position cap (20%)
+        // Check 4: NAV and single-trade position cap (20%), applied to the order's notional
         let quote_balance = ctx.accounts.quote_vault.amount;
         let pool_quote = ctx.accounts.pool_quote_vault.amount;
         let pool_base = ctx.accounts.pool_base_vault.amount;
         let target_balance = ctx.accounts.target_vault.amount;
 
-        let target_value_in_quote = if pool_base > 0 {
-            (target_balance as u128)
-                .checked_mul(pool_quote as u128)
-                .ok_or(CustomError::MathOverflow)?
-                .checked_div(pool_base as u128)
-                .ok_or(CustomError::MathOverflow)? as u64
-        } else {
-            0
-        };
-
-        let current_nav = quote_balance.checked_add(target_value_in_quote).ok_or(CustomError::MathOverflow)?;
+        let current_nav = compute_nav(quote_balance, target_balance, pool_quote, pool_base)?;
         let max_trade_cap = (current_nav as u128)
             .checked_mul(vault.max_position_bps as u128)
             .ok_or(CustomError::MathOverflow)?
             .checked_div(10_000)
             .ok_or(CustomError::MathOverflow)? as u64;
 
-        require!(amount <= max_trade_cap, CustomError::ExceedsMaxPositionCap);
+        require!(order.amount <= max_trade_cap, CustomError::ExceedsMaxPositionCap);
 
         // Check 5: 24h rolling loss breaker check
         let now = Clock::get()?.unix_timestamp;
@@ -219,41 +308,17 @@ pub mod blind_vault {
                 .ok_or(CustomError::MathOverflow)? as u64;
 
             if drawdown_bps >= vault.daily_loss_limit_bps as u64 {
+                // NOTE: this transaction reverts, so neither this flag nor the event is persisted; the event is
+                // visible in simulation logs. Use `simulate_market_move` / `reset_breaker` for the persisted halt.
                 vault.is_halted = true;
+                emit!(BreakerTripped { vault: vault.key(), drawdown_bps, nav: Some(current_nav) });
                 return err!(CustomError::DailyDrawdownHalted);
             }
         } else {
             vault.window_high_water_nav = current_nav;
         }
 
-        // Execute swap from quote to target using demo pool
         let vault_seeds: &[&[u8]] = &[b"vault", &vault.vault_id.to_le_bytes(), &[vault.bump]];
-
-        // Transfer quote from vault to demo pool
-        token::transfer(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.key(),
-                Transfer {
-                    from: ctx.accounts.quote_vault.to_account_info(),
-                    to: ctx.accounts.pool_quote_vault.to_account_info(),
-                    authority: vault.to_account_info(),
-                },
-                &[vault_seeds],
-            ),
-            amount,
-        )?;
-
-        // Output base tokens to vault target reserve
-        let output_base = if pool_quote > 0 {
-            (amount as u128)
-                .checked_mul(pool_base as u128)
-                .ok_or(CustomError::MathOverflow)?
-                .checked_div((pool_quote as u128).checked_add(amount as u128).ok_or(CustomError::MathOverflow)?)
-                .ok_or(CustomError::MathOverflow)? as u64
-        } else {
-            0
-        };
-
         let pool_seeds: &[&[u8]] = &[
             b"demo_pool",
             demo_pool.quote_mint.as_ref(),
@@ -261,42 +326,178 @@ pub mod blind_vault {
             &[demo_pool.bump],
         ];
 
-        token::transfer(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.key(),
-                Transfer {
-                    from: ctx.accounts.pool_base_vault.to_account_info(),
-                    to: ctx.accounts.target_vault.to_account_info(),
-                    authority: demo_pool.to_account_info(),
-                },
-                &[pool_seeds],
-            ),
-            output_base,
-        )?;
+        if order.side == 1 {
+            // BUY: quote_vault -> pool_quote_vault, then pool_base_vault -> target_vault
+            let output_base = pool_swap_out(order.amount, pool_quote, pool_base, demo_pool.fee_bps)?;
 
-        vault.trade_nonce += 1;
+            token::transfer(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.key(),
+                    Transfer {
+                        from: ctx.accounts.quote_vault.to_account_info(),
+                        to: ctx.accounts.pool_quote_vault.to_account_info(),
+                        authority: vault.to_account_info(),
+                    },
+                    &[vault_seeds],
+                ),
+                order.amount,
+            )?;
+            token::transfer(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.key(),
+                    Transfer {
+                        from: ctx.accounts.pool_base_vault.to_account_info(),
+                        to: ctx.accounts.target_vault.to_account_info(),
+                        authority: demo_pool.to_account_info(),
+                    },
+                    &[pool_seeds],
+                ),
+                output_base,
+            )?;
+        } else {
+            // SELL: target_vault -> pool_base_vault, then pool_quote_vault -> quote_vault.
+            // The notional is converted to target tokens at the pool's spot price and capped at the holding.
+            require!(pool_quote > 0 && pool_base > 0, CustomError::InvalidAmount);
+            let base_in = (order.amount as u128)
+                .checked_mul(pool_base as u128)
+                .ok_or(CustomError::MathOverflow)?
+                .checked_div(pool_quote as u128)
+                .ok_or(CustomError::MathOverflow)?;
+            let base_in = u64::try_from(base_in).map_err(|_| error!(CustomError::MathOverflow))?.min(target_balance);
+            require!(base_in > 0, CustomError::InvalidAmount);
+            let output_quote = pool_swap_out(base_in, pool_base, pool_quote, demo_pool.fee_bps)?;
+
+            token::transfer(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.key(),
+                    Transfer {
+                        from: ctx.accounts.target_vault.to_account_info(),
+                        to: ctx.accounts.pool_base_vault.to_account_info(),
+                        authority: vault.to_account_info(),
+                    },
+                    &[vault_seeds],
+                ),
+                base_in,
+            )?;
+            token::transfer(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.key(),
+                    Transfer {
+                        from: ctx.accounts.pool_quote_vault.to_account_info(),
+                        to: ctx.accounts.quote_vault.to_account_info(),
+                        authority: demo_pool.to_account_info(),
+                    },
+                    &[pool_seeds],
+                ),
+                output_quote,
+            )?;
+        }
+
+        vault.trade_nonce = order.nonce;
         Ok(())
     }
 
-    /// 7. Depositor withdrawal escape hatch: permanently open even during halts (Solana L1)
+    /// 7. Depositor withdrawal escape hatch: permanently open, even during halts (Solana L1).
+    /// Shares are valued at the dual-asset NAV. The quote share is paid directly; the target-token share is
+    /// swapped to quote through the demo pool first. If the pool cannot take the swap, only the quote share is
+    /// paid and only the matching fraction of shares is burned, so the rest stays redeemable.
     pub fn withdraw(ctx: Context<Withdraw>, shares_to_burn: u64) -> Result<()> {
         let vault = &mut ctx.accounts.vault;
         let depositor_position = &mut ctx.accounts.depositor_position;
 
-        require!(shares_to_burn > 0, CustomError::MathOverflow);
+        require!(shares_to_burn > 0, CustomError::InvalidAmount);
         require!(depositor_position.shares >= shares_to_burn, CustomError::InsufficientShares);
         require!(vault.total_shares > 0, CustomError::MathOverflow);
 
         let quote_balance = ctx.accounts.quote_vault.amount;
-        let quote_payout = (shares_to_burn as u128)
-            .checked_mul(quote_balance as u128)
+        let target_balance = ctx.accounts.target_vault.amount;
+        let pool_quote = ctx.accounts.pool_quote_vault.amount;
+        let pool_base = ctx.accounts.pool_base_vault.amount;
+        let nav = compute_nav(quote_balance, target_balance, pool_quote, pool_base)?;
+
+        // Value of the burned shares in quote units (virtual offsets, rounded down), never above NAV
+        let value = (shares_to_burn as u128)
+            .checked_mul((nav as u128).checked_add(VIRTUAL_ASSETS).ok_or(CustomError::MathOverflow)?)
             .ok_or(CustomError::MathOverflow)?
-            .checked_div(vault.total_shares as u128)
-            .ok_or(CustomError::MathOverflow)? as u64;
+            .checked_div((vault.total_shares as u128).checked_add(VIRTUAL_SHARES).ok_or(CustomError::MathOverflow)?)
+            .ok_or(CustomError::MathOverflow)?
+            .min(nav as u128);
+
+        // Pro-rata split by asset composition
+        let quote_portion: u128 = if nav > 0 {
+            value.checked_mul(quote_balance as u128).ok_or(CustomError::MathOverflow)?.checked_div(nav as u128).ok_or(CustomError::MathOverflow)?
+        } else {
+            0
+        };
+        let target_value_portion = value.checked_sub(quote_portion).ok_or(CustomError::MathOverflow)?;
+
+        let demo_pool = &ctx.accounts.demo_pool;
+        let mut base_in: u64 = 0;
+        let mut output_quote: u64 = 0;
+        if target_value_portion > 0 && pool_quote > 0 && pool_base > 0 {
+            let b = target_value_portion
+                .checked_mul(pool_base as u128)
+                .ok_or(CustomError::MathOverflow)?
+                .checked_div(pool_quote as u128)
+                .ok_or(CustomError::MathOverflow)?;
+            base_in = u64::try_from(b).map_err(|_| error!(CustomError::MathOverflow))?.min(target_balance);
+            output_quote = pool_swap_out(base_in, pool_base, pool_quote, demo_pool.fee_bps)?;
+        }
+        let swap_ok = base_in > 0 && output_quote > 0 && output_quote <= pool_quote;
 
         let vault_seeds: &[&[u8]] = &[b"vault", &vault.vault_id.to_le_bytes(), &[vault.bump]];
+        let pool_seeds: &[&[u8]] = &[
+            b"demo_pool",
+            demo_pool.quote_mint.as_ref(),
+            demo_pool.base_mint.as_ref(),
+            &[demo_pool.bump],
+        ];
 
-        // Transfer funds directly to depositor
+        let (payout, burned) = if swap_ok {
+            token::transfer(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.key(),
+                    Transfer {
+                        from: ctx.accounts.target_vault.to_account_info(),
+                        to: ctx.accounts.pool_base_vault.to_account_info(),
+                        authority: vault.to_account_info(),
+                    },
+                    &[vault_seeds],
+                ),
+                base_in,
+            )?;
+            token::transfer(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.key(),
+                    Transfer {
+                        from: ctx.accounts.pool_quote_vault.to_account_info(),
+                        to: ctx.accounts.quote_vault.to_account_info(),
+                        authority: demo_pool.to_account_info(),
+                    },
+                    &[pool_seeds],
+                ),
+                output_quote,
+            )?;
+            ((quote_portion as u64).checked_add(output_quote).ok_or(CustomError::MathOverflow)?, shares_to_burn)
+        } else {
+            // Target share not redeemable right now: pay the quote share, burn only the matching shares.
+            let burned = if value > 0 {
+                (shares_to_burn as u128)
+                    .checked_mul(quote_portion)
+                    .ok_or(CustomError::MathOverflow)?
+                    .checked_div(value)
+                    .ok_or(CustomError::MathOverflow)? as u64
+            } else {
+                0
+            };
+            if target_value_portion > 0 {
+                msg!("Target-token share not redeemed (pool cannot take the swap); it stays in the vault");
+            }
+            (quote_portion as u64, burned)
+        };
+
+        require!(payout > 0 && burned > 0, CustomError::InvalidAmount);
+
         token::transfer(
             CpiContext::new_with_signer(
                 ctx.accounts.token_program.key(),
@@ -307,18 +508,31 @@ pub mod blind_vault {
                 },
                 &[vault_seeds],
             ),
-            quote_payout,
+            payout,
         )?;
 
-        depositor_position.shares = depositor_position.shares.saturating_sub(shares_to_burn);
-        vault.total_shares = vault.total_shares.saturating_sub(shares_to_burn);
-        vault.window_high_water_nav = vault.window_high_water_nav.saturating_sub(quote_payout);
+        depositor_position.shares = depositor_position.shares.checked_sub(burned).ok_or(CustomError::MathOverflow)?;
+        vault.total_shares = vault.total_shares.checked_sub(burned).ok_or(CustomError::MathOverflow)?;
+        // Invariant: the high-water mark is tracked in the same dual-asset NAV units as compute_nav, so a
+        // withdrawal lowers it by the value that left the vault (a withdrawal alone can never look like a loss).
+        let value_left = (payout as u128).min(value) as u64;
+        vault.window_high_water_nav = vault.window_high_water_nav.saturating_sub(value_left);
 
         Ok(())
     }
 
-    /// 8. Undelegate strategy from PER back to Solana L1
-    pub fn undelegate_strategy(_ctx: Context<UndelegateStrategyAccounts>) -> Result<()> {
+    /// 8. Commit the final strategy state and undelegate it from the PER back to Solana L1.
+    /// Runs inside the PER. The `#[ephemeral]` attribute on this program provides the
+    /// `process_undelegation` callback the delegation program needs to hand the account back.
+    pub fn undelegate_strategy(ctx: Context<UndelegateStrategyAccounts>) -> Result<()> {
+        ctx.accounts.strategy.exit(&crate::ID)?;
+        commit_and_undelegate_accounts(
+            &ctx.accounts.strategist.to_account_info(),
+            vec![&ctx.accounts.strategy.to_account_info()],
+            &ctx.accounts.magic_context.to_account_info(),
+            &ctx.accounts.magic_program.to_account_info(),
+            None,
+        )?;
         Ok(())
     }
 
@@ -334,13 +548,74 @@ pub mod blind_vault {
         Ok(())
     }
 
-    /// 10. Devnet-only helper to simulate market price shocks and test circuit breakers
+    /// 10. Devnet-only helper to simulate market price shocks and test circuit breakers.
+    /// Strategist-only (`has_one = strategist`); nobody else can halt the vault.
     pub fn simulate_market_move(ctx: Context<SimulateMarketMove>, price_drop_bps: u16) -> Result<()> {
         let vault = &mut ctx.accounts.vault;
         if price_drop_bps >= vault.daily_loss_limit_bps {
             vault.is_halted = true;
             msg!("Circuit breaker activated: Vault is halted due to {} bps drawdown", price_drop_bps);
+            emit!(BreakerTripped { vault: vault.key(), drawdown_bps: price_drop_bps as u64, nav: None });
         }
+        Ok(())
+    }
+
+    /// 11. Governed unhalt: the strategist clears a halt and restarts the rolling loss window at the current NAV.
+    /// Depositors can withdraw at any time regardless of the halt flag.
+    pub fn reset_breaker(ctx: Context<ResetBreaker>) -> Result<()> {
+        let vault = &mut ctx.accounts.vault;
+        require!(vault.is_halted, CustomError::VaultNotHalted);
+
+        let nav = compute_nav(
+            ctx.accounts.quote_vault.amount,
+            ctx.accounts.target_vault.amount,
+            ctx.accounts.pool_quote_vault.amount,
+            ctx.accounts.pool_base_vault.amount,
+        )?;
+        let now = Clock::get()?.unix_timestamp;
+        vault.is_halted = false;
+        vault.window_start_ts = now;
+        vault.window_high_water_nav = nav;
+        emit!(BreakerReset { vault: vault.key(), nav, timestamp: now });
+        Ok(())
+    }
+
+    /// 12. Create the public PendingOrder slot for a vault (Solana L1).
+    pub fn init_pending_order(ctx: Context<InitPendingOrder>) -> Result<()> {
+        let order = &mut ctx.accounts.pending_order;
+        order.vault = ctx.accounts.vault.key();
+        order.nonce = 0;
+        order.side = 0;
+        order.amount = 0;
+        order.signal_hash = [0u8; 32];
+        order.bump = ctx.bumps.pending_order;
+        Ok(())
+    }
+
+    /// 13. Delegate the PendingOrder slot to the same TDX validator as the SealedStrategy.
+    pub fn delegate_pending_order(ctx: Context<DelegatePendingOrderAccounts>) -> Result<()> {
+        let vault_key = ctx.accounts.vault.key();
+        let seeds: &[&[u8]] = &[b"order", vault_key.as_ref()];
+        let validator = pubkey!("MTEWGuqxUpYZGFJQcp8tLN7x5v9BSeoFHYWQQ3n3xzo");
+        let config = DelegateConfig {
+            commit_frequency_ms: 0,
+            validator: Some(validator),
+        };
+        ctx.accounts.delegate_pending_order(&ctx.accounts.strategist, seeds, config)?;
+        Ok(())
+    }
+
+    /// 14. Commit ONLY the PendingOrder from the PER to Solana L1. The SealedStrategy is never committed,
+    /// so its thresholds stay inside the enclave while the firewall can read the resulting order.
+    pub fn publish_order(ctx: Context<PublishOrder>) -> Result<()> {
+        ctx.accounts.pending_order.exit(&crate::ID)?;
+        commit_accounts(
+            &ctx.accounts.strategist.to_account_info(),
+            vec![&ctx.accounts.pending_order.to_account_info()],
+            &ctx.accounts.magic_context.to_account_info(),
+            &ctx.accounts.magic_program.to_account_info(),
+            None,
+        )?;
         Ok(())
     }
 }
@@ -430,6 +705,8 @@ pub struct InitAndSealStrategy<'info> {
 pub struct EvaluateSignal<'info> {
     #[account(mut, has_one = vault)]
     pub strategy: Account<'info, SealedStrategy>,
+    #[account(mut, has_one = vault, seeds = [b"order", vault.key().as_ref()], bump = pending_order.bump)]
+    pub pending_order: Account<'info, PendingOrder>,
     #[account(has_one = strategist)]
     pub vault: Account<'info, VaultState>,
     pub strategist: Signer<'info>,
@@ -450,7 +727,19 @@ pub struct Deposit<'info> {
     pub depositor_position: Account<'info, DepositorPosition>,
 
     #[account(mut, address = vault.quote_vault)]
-    pub quote_vault: Account<'info, TokenAccount>,
+    pub quote_vault: Box<Account<'info, TokenAccount>>,
+
+    #[account(address = vault.target_vault)]
+    pub target_vault: Box<Account<'info, TokenAccount>>,
+
+    #[account(constraint = demo_pool.quote_mint == vault.quote_mint && demo_pool.base_mint == vault.approved_target_mint @ CustomError::UnapprovedMint)]
+    pub demo_pool: Box<Account<'info, DemoSwapPool>>,
+
+    #[account(address = demo_pool.pool_quote_vault)]
+    pub pool_quote_vault: Box<Account<'info, TokenAccount>>,
+
+    #[account(address = demo_pool.pool_base_vault)]
+    pub pool_base_vault: Box<Account<'info, TokenAccount>>,
 
     #[account(mut)]
     pub depositor_token_account: Account<'info, TokenAccount>,
@@ -467,12 +756,10 @@ pub struct ExecuteBoundedTrade<'info> {
     #[account(mut, has_one = strategist)]
     pub vault: Box<Account<'info, VaultState>>,
 
-    #[account(
-        mut,
-        seeds = [b"strategy", vault.key().as_ref()],
-        bump = strategy.bump
-    )]
-    pub strategy: Box<Account<'info, SealedStrategy>>,
+    /// CHECK: PendingOrder PDA. Owned by this program (undelegated) or the delegation program (committed
+    /// from the enclave); validated and deserialized manually in `load_pending_order`.
+    #[account(seeds = [b"order", vault.key().as_ref()], bump)]
+    pub pending_order: UncheckedAccount<'info>,
 
     #[account(mut, address = vault.quote_vault)]
     pub quote_vault: Box<Account<'info, TokenAccount>>,
@@ -507,7 +794,19 @@ pub struct Withdraw<'info> {
     pub depositor_position: Account<'info, DepositorPosition>,
 
     #[account(mut, address = vault.quote_vault)]
-    pub quote_vault: Account<'info, TokenAccount>,
+    pub quote_vault: Box<Account<'info, TokenAccount>>,
+
+    #[account(mut, address = vault.target_vault)]
+    pub target_vault: Box<Account<'info, TokenAccount>>,
+
+    #[account(constraint = demo_pool.quote_mint == vault.quote_mint && demo_pool.base_mint == vault.approved_target_mint @ CustomError::UnapprovedMint)]
+    pub demo_pool: Box<Account<'info, DemoSwapPool>>,
+
+    #[account(mut, address = demo_pool.pool_quote_vault)]
+    pub pool_quote_vault: Box<Account<'info, TokenAccount>>,
+
+    #[account(mut, address = demo_pool.pool_base_vault)]
+    pub pool_base_vault: Box<Account<'info, TokenAccount>>,
 
     #[account(mut)]
     pub depositor_token_account: Account<'info, TokenAccount>,
@@ -516,12 +815,14 @@ pub struct Withdraw<'info> {
     pub token_program: Program<'info, Token>,
 }
 
+#[commit]
 #[derive(Accounts)]
 pub struct UndelegateStrategyAccounts<'info> {
     #[account(has_one = strategist)]
     pub vault: Account<'info, VaultState>,
     #[account(mut, seeds = [b"strategy", vault.key().as_ref()], bump = strategy.bump)]
     pub strategy: Account<'info, SealedStrategy>,
+    #[account(mut)]
     pub strategist: Signer<'info>,
 }
 
@@ -569,7 +870,73 @@ pub struct InitializeDemoPool<'info> {
 
 #[derive(Accounts)]
 pub struct SimulateMarketMove<'info> {
-    #[account(mut)]
+    #[account(mut, has_one = strategist)]
     pub vault: Account<'info, VaultState>,
+    pub strategist: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct ResetBreaker<'info> {
+    #[account(mut, has_one = strategist)]
+    pub vault: Box<Account<'info, VaultState>>,
+
+    #[account(address = vault.quote_vault)]
+    pub quote_vault: Box<Account<'info, TokenAccount>>,
+
+    #[account(address = vault.target_vault)]
+    pub target_vault: Box<Account<'info, TokenAccount>>,
+
+    #[account(constraint = demo_pool.quote_mint == vault.quote_mint && demo_pool.base_mint == vault.approved_target_mint @ CustomError::UnapprovedMint)]
+    pub demo_pool: Box<Account<'info, DemoSwapPool>>,
+
+    #[account(address = demo_pool.pool_quote_vault)]
+    pub pool_quote_vault: Box<Account<'info, TokenAccount>>,
+
+    #[account(address = demo_pool.pool_base_vault)]
+    pub pool_base_vault: Box<Account<'info, TokenAccount>>,
+
+    pub strategist: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct InitPendingOrder<'info> {
+    #[account(has_one = strategist)]
+    pub vault: Account<'info, VaultState>,
+    #[account(
+        init,
+        payer = strategist,
+        space = PendingOrder::LEN,
+        seeds = [b"order", vault.key().as_ref()],
+        bump
+    )]
+    pub pending_order: Account<'info, PendingOrder>,
+    #[account(mut)]
+    pub strategist: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[delegate]
+#[derive(Accounts)]
+pub struct DelegatePendingOrderAccounts<'info> {
+    #[account(has_one = strategist)]
+    pub vault: Account<'info, VaultState>,
+    pub order_account: Account<'info, PendingOrder>,
+
+    /// CHECK: Delegated PendingOrder PDA
+    #[account(mut, del, seeds = [b"order", vault.key().as_ref()], bump = order_account.bump)]
+    pub pending_order: UncheckedAccount<'info>,
+
+    #[account(mut)]
+    pub strategist: Signer<'info>,
+}
+
+#[commit]
+#[derive(Accounts)]
+pub struct PublishOrder<'info> {
+    #[account(has_one = strategist)]
+    pub vault: Account<'info, VaultState>,
+    #[account(mut, has_one = vault, seeds = [b"order", vault.key().as_ref()], bump = pending_order.bump)]
+    pub pending_order: Account<'info, PendingOrder>,
+    #[account(mut)]
     pub strategist: Signer<'info>,
 }

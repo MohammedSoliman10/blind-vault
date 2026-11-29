@@ -33,19 +33,12 @@ import {
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
-  getAddressFromResolvedInstructionAccount,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
   type InstructionSignerInput,
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import {
-  findBufferStrategyPda,
-  findDelegationMetadataStrategyPda,
-  findDelegationRecordStrategyPda,
-  findStrategyPda,
-} from "../pdas";
 import { BLIND_VAULT_PROGRAM_ADDRESS } from "../programs";
 
 export const DELEGATE_STRATEGY_DISCRIMINATOR: ReadonlyUint8Array =
@@ -68,10 +61,8 @@ export type DelegateStrategyInstruction<
     string,
   TAccountStrategy extends string | AccountMeta<string> = string,
   TAccountStrategist extends string | AccountMeta<string> = string,
-  TAccountOwnerProgram extends string | AccountMeta<string> =
-    "6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N",
-  TAccountDelegationProgram extends string | AccountMeta<string> =
-    "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh",
+  TAccountOwnerProgram extends string | AccountMeta<string> = string,
+  TAccountDelegationProgram extends string | AccountMeta<string> = string,
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
@@ -143,308 +134,6 @@ export function getDelegateStrategyInstructionDataCodec(): FixedSizeCodec<
   );
 }
 
-export type DelegateStrategyAsyncInput<
-  TAccountVault extends InstructionAccountInput = InstructionAccountInput,
-  TAccountStrategyAccount extends InstructionAccountInput =
-    InstructionAccountInput,
-  TAccountBufferStrategy extends InstructionAccountInput =
-    InstructionAccountInput,
-  TAccountDelegationRecordStrategy extends InstructionAccountInput =
-    InstructionAccountInput,
-  TAccountDelegationMetadataStrategy extends InstructionAccountInput =
-    InstructionAccountInput,
-  TAccountStrategy extends InstructionAccountInput = InstructionAccountInput,
-  TAccountStrategist extends InstructionSignerInput = InstructionSignerInput,
-  TAccountOwnerProgram extends InstructionAccountInput =
-    InstructionAccountInput,
-  TAccountDelegationProgram extends InstructionAccountInput =
-    InstructionAccountInput,
-  TAccountSystemProgram extends InstructionAccountInput =
-    InstructionAccountInput,
-> = {
-  vault: TAccountVault;
-  strategyAccount: TAccountStrategyAccount;
-  bufferStrategy?: TAccountBufferStrategy;
-  delegationRecordStrategy?: TAccountDelegationRecordStrategy;
-  delegationMetadataStrategy?: TAccountDelegationMetadataStrategy;
-  strategy?: TAccountStrategy;
-  strategist: TAccountStrategist;
-  ownerProgram?: TAccountOwnerProgram;
-  delegationProgram?: TAccountDelegationProgram;
-  systemProgram?: TAccountSystemProgram;
-};
-
-export async function getDelegateStrategyInstructionAsync<
-  TAccountVault extends InstructionAccountInput,
-  TAccountStrategyAccount extends InstructionAccountInput,
-  TAccountBufferStrategy extends InstructionAccountInput,
-  TAccountDelegationRecordStrategy extends InstructionAccountInput,
-  TAccountDelegationMetadataStrategy extends InstructionAccountInput,
-  TAccountStrategy extends InstructionAccountInput,
-  TAccountStrategist extends InstructionSignerInput,
-  TAccountOwnerProgram extends InstructionAccountInput,
-  TAccountDelegationProgram extends InstructionAccountInput,
-  TAccountSystemProgram extends InstructionAccountInput,
-  TProgramAddress extends Address = typeof BLIND_VAULT_PROGRAM_ADDRESS,
->(
-  input: DelegateStrategyAsyncInput<
-    TAccountVault,
-    TAccountStrategyAccount,
-    TAccountBufferStrategy,
-    TAccountDelegationRecordStrategy,
-    TAccountDelegationMetadataStrategy,
-    TAccountStrategy,
-    TAccountStrategist,
-    TAccountOwnerProgram,
-    TAccountDelegationProgram,
-    TAccountSystemProgram
-  >,
-  config?: {
-    programAddress?: TProgramAddress | { readonly address: TProgramAddress };
-  },
-): Promise<
-  DelegateStrategyInstruction<
-    TProgramAddress,
-    ResolvedInstructionAccountMeta<
-      TAccountVault,
-      InstructionAccountInputAddress<TAccountVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountStrategyAccount,
-      InstructionAccountInputAddress<TAccountStrategyAccount>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountBufferStrategy,
-      InstructionAccountInputAddress<TAccountBufferStrategy>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountDelegationRecordStrategy,
-      InstructionAccountInputAddress<TAccountDelegationRecordStrategy>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountDelegationMetadataStrategy,
-      InstructionAccountInputAddress<TAccountDelegationMetadataStrategy>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountStrategy,
-      InstructionAccountInputAddress<TAccountStrategy>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountStrategist,
-      InstructionAccountInputAddress<TAccountStrategist>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountOwnerProgram,
-      InstructionAccountInputAddress<TAccountOwnerProgram>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountDelegationProgram,
-      InstructionAccountInputAddress<TAccountDelegationProgram>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountSystemProgram,
-      InstructionAccountInputAddress<TAccountSystemProgram>
-    >
-  >
-> {
-  // Program address.
-  const programAddressInput =
-    config?.programAddress ?? BLIND_VAULT_PROGRAM_ADDRESS;
-  const programAddress =
-    typeof programAddressInput === "string"
-      ? programAddressInput
-      : programAddressInput.address;
-
-  // Account meta helper.
-  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
-
-  // Original accounts.
-  const originalAccounts = {
-    vault: { value: input.vault ?? null, isSigner: false, isWritable: false },
-    strategyAccount: {
-      value: input.strategyAccount ?? null,
-      isSigner: false,
-      isWritable: false,
-    },
-    bufferStrategy: {
-      value: input.bufferStrategy ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    delegationRecordStrategy: {
-      value: input.delegationRecordStrategy ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    delegationMetadataStrategy: {
-      value: input.delegationMetadataStrategy ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    strategy: {
-      value: input.strategy ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    strategist: {
-      value: input.strategist ?? null,
-      isSigner: true,
-      isWritable: true,
-    },
-    ownerProgram: {
-      value: input.ownerProgram ?? null,
-      isSigner: false,
-      isWritable: false,
-    },
-    delegationProgram: {
-      value: input.delegationProgram ?? null,
-      isSigner: false,
-      isWritable: false,
-    },
-    systemProgram: {
-      value: input.systemProgram ?? null,
-      isSigner: false,
-      isWritable: false,
-    },
-  };
-  const accounts = originalAccounts as Record<
-    keyof typeof originalAccounts,
-    ResolvedInstructionAccount
-  >;
-
-  // Resolve default values.
-  if (!accounts.strategy.value) {
-    accounts.strategy.value = await findStrategyPda(
-      {
-        vault: getAddressFromResolvedInstructionAccount(
-          "vault",
-          accounts.vault.value,
-        ),
-      },
-      { programAddress },
-    );
-  }
-  if (!accounts.bufferStrategy.value) {
-    accounts.bufferStrategy.value = await findBufferStrategyPda({
-      strategy: getAddressFromResolvedInstructionAccount(
-        "strategy",
-        accounts.strategy.value,
-      ),
-    });
-  }
-  if (!accounts.delegationProgram.value) {
-    accounts.delegationProgram.value =
-      "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh" as Address<"DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh">;
-  }
-  if (!accounts.delegationRecordStrategy.value) {
-    accounts.delegationRecordStrategy.value =
-      await findDelegationRecordStrategyPda(
-        {
-          strategy: getAddressFromResolvedInstructionAccount(
-            "strategy",
-            accounts.strategy.value,
-          ),
-        },
-        {
-          programAddress: getAddressFromResolvedInstructionAccount(
-            "delegationProgram",
-            accounts.delegationProgram.value,
-          ),
-        },
-      );
-  }
-  if (!accounts.delegationMetadataStrategy.value) {
-    accounts.delegationMetadataStrategy.value =
-      await findDelegationMetadataStrategyPda(
-        {
-          strategy: getAddressFromResolvedInstructionAccount(
-            "strategy",
-            accounts.strategy.value,
-          ),
-        },
-        {
-          programAddress: getAddressFromResolvedInstructionAccount(
-            "delegationProgram",
-            accounts.delegationProgram.value,
-          ),
-        },
-      );
-  }
-  if (!accounts.ownerProgram.value) {
-    accounts.ownerProgram.value =
-      "6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N" as Address<"6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N">;
-  }
-  if (!accounts.systemProgram.value) {
-    accounts.systemProgram.value =
-      "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
-  }
-
-  return Object.freeze({
-    accounts: [
-      getAccountMeta("vault", accounts.vault),
-      getAccountMeta("strategyAccount", accounts.strategyAccount),
-      getAccountMeta("bufferStrategy", accounts.bufferStrategy),
-      getAccountMeta(
-        "delegationRecordStrategy",
-        accounts.delegationRecordStrategy,
-      ),
-      getAccountMeta(
-        "delegationMetadataStrategy",
-        accounts.delegationMetadataStrategy,
-      ),
-      getAccountMeta("strategy", accounts.strategy),
-      getAccountMeta("strategist", accounts.strategist),
-      getAccountMeta("ownerProgram", accounts.ownerProgram),
-      getAccountMeta("delegationProgram", accounts.delegationProgram),
-      getAccountMeta("systemProgram", accounts.systemProgram),
-    ],
-    data: getDelegateStrategyInstructionDataEncoder().encode({}),
-    programAddress,
-  } as DelegateStrategyInstruction<
-    TProgramAddress,
-    ResolvedInstructionAccountMeta<
-      TAccountVault,
-      InstructionAccountInputAddress<TAccountVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountStrategyAccount,
-      InstructionAccountInputAddress<TAccountStrategyAccount>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountBufferStrategy,
-      InstructionAccountInputAddress<TAccountBufferStrategy>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountDelegationRecordStrategy,
-      InstructionAccountInputAddress<TAccountDelegationRecordStrategy>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountDelegationMetadataStrategy,
-      InstructionAccountInputAddress<TAccountDelegationMetadataStrategy>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountStrategy,
-      InstructionAccountInputAddress<TAccountStrategy>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountStrategist,
-      InstructionAccountInputAddress<TAccountStrategist>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountOwnerProgram,
-      InstructionAccountInputAddress<TAccountOwnerProgram>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountDelegationProgram,
-      InstructionAccountInputAddress<TAccountDelegationProgram>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountSystemProgram,
-      InstructionAccountInputAddress<TAccountSystemProgram>
-    >
-  >);
-}
-
 export type DelegateStrategyInput<
   TAccountVault extends InstructionAccountInput = InstructionAccountInput,
   TAccountStrategyAccount extends InstructionAccountInput =
@@ -471,8 +160,8 @@ export type DelegateStrategyInput<
   delegationMetadataStrategy: TAccountDelegationMetadataStrategy;
   strategy: TAccountStrategy;
   strategist: TAccountStrategist;
-  ownerProgram?: TAccountOwnerProgram;
-  delegationProgram?: TAccountDelegationProgram;
+  ownerProgram: TAccountOwnerProgram;
+  delegationProgram: TAccountDelegationProgram;
   systemProgram?: TAccountSystemProgram;
 };
 
@@ -613,14 +302,6 @@ export function getDelegateStrategyInstruction<
   >;
 
   // Resolve default values.
-  if (!accounts.delegationProgram.value) {
-    accounts.delegationProgram.value =
-      "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh" as Address<"DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh">;
-  }
-  if (!accounts.ownerProgram.value) {
-    accounts.ownerProgram.value =
-      "6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N" as Address<"6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N">;
-  }
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;

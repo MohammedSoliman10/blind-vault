@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
+import { Connection, PublicKey } from "@solana/web3.js";
 import { verifyTeeRpcIntegrity } from "@magicblock-labs/ephemeral-rollups-sdk";
+import { DEMO, getDemoAddresses, DELEGATION_PROGRAM_ID, TEE_RPC_URL, TEE_VALIDATOR } from "../../../lib/solana/demo-addresses";
+
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 20;
 
 let cachedQuoteStatus: {
   verified: boolean;
@@ -9,11 +13,54 @@ let cachedQuoteStatus: {
   error?: string;
 } | null = null;
 
-const TEE_RPC_URL =
-  process.env.NEXT_PUBLIC_MAGICBLOCK_TEE_RPC_URL || "https://devnet-tee.magicblock.app";
-const TEE_VALIDATOR =
-  process.env.NEXT_PUBLIC_MAGICBLOCK_VALIDATOR || "MTEWGuqxUpYZGFJQcp8tLN7x5v9BSeoFHYWQQ3n3xzo";
-const STRATEGY_PDA = "AAQunvudNxbpcLUz2rbTuV3Z6Ga7PQbni3Q7n6xW275A";
+/** Permissioned demo account created by the gate script (see README: "ACL demo account"). */
+const ACL_DEMO_ACCOUNT = DEMO.aclDemoAccount;
+
+export type ProbeResult = "denied" | "hidden" | "readable" | "unreachable";
+
+/**
+ * Reads an account from the TEE RPC WITHOUT an auth token and reports exactly what came back:
+ *  - denied:      HTTP 401/403 or a JSON-RPC error (the endpoint refused the unauthenticated read)
+ *  - hidden:      the endpoint answered normally but returned no account data (null)
+ *  - readable:    account data was returned to an unauthenticated caller
+ *  - unreachable: network error, timeout or a 5xx (this says NOTHING about the ACL)
+ */
+async function probeTeeAccount(address: string): Promise<{ address: string; result: ProbeResult; httpStatus: number | null; dataBytes: number }> {
+  try {
+    const res = await fetch(TEE_RPC_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccountInfo", params: [address, { encoding: "base64" }] }),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (res.status === 401 || res.status === 403) {
+      return { address, result: "denied", httpStatus: res.status, dataBytes: 0 };
+    }
+    if (!res.ok) {
+      return { address, result: "unreachable", httpStatus: res.status, dataBytes: 0 };
+    }
+    const json = await res.json();
+    if (json?.error) return { address, result: "denied", httpStatus: res.status, dataBytes: 0 };
+    if (json?.result?.value === null || json?.result?.value === undefined) {
+      return { address, result: "hidden", httpStatus: res.status, dataBytes: 0 };
+    }
+    const b64: string = json.result.value.data?.[0] || "";
+    return { address, result: "readable", httpStatus: res.status, dataBytes: Math.floor((b64.length * 3) / 4) };
+  } catch {
+    return { address, result: "unreachable", httpStatus: null, dataBytes: 0 };
+  }
+}
+
+async function isStrategyDelegated(): Promise<boolean | null> {
+  try {
+    const rpc = process.env.NEXT_PUBLIC_SOLANA_RPC_URL || "https://api.devnet.solana.com";
+    const info = await new Connection(rpc, "confirmed").getAccountInfo(new PublicKey(getDemoAddresses().strategy));
+    if (!info) return null;
+    return info.owner.toBase58() === DELEGATION_PROGRAM_ID;
+  } catch {
+    return null;
+  }
+}
 
 export async function GET() {
   const now = Date.now();
@@ -36,38 +83,11 @@ export async function GET() {
     }
   }
 
-  // Probe the delegated SealedStrategy PDA on the TEE without an auth token to check ACL denial
-  let aclBlocked = false;
-  let tdxAccountDataLength = 0;
-  try {
-    const res = await fetch(TEE_RPC_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "getAccountInfo",
-        params: [STRATEGY_PDA, { encoding: "base64" }],
-      }),
-      signal: AbortSignal.timeout(4000),
-    });
-    if (res.status === 401 || res.status === 403 || !res.ok) {
-      aclBlocked = true;
-      tdxAccountDataLength = 0;
-    } else {
-      const json = await res.json();
-      if (json?.error || json?.result?.value === null) {
-        aclBlocked = true;
-        tdxAccountDataLength = 0;
-      } else if (json?.result?.value) {
-        aclBlocked = false;
-        tdxAccountDataLength = json.result.value.data?.[0]?.length || 0;
-      }
-    }
-  } catch (err) {
-    aclBlocked = true;
-    tdxAccountDataLength = 0;
-  }
+  const [aclDemo, strategy, delegated] = await Promise.all([
+    probeTeeAccount(ACL_DEMO_ACCOUNT),
+    probeTeeAccount(getDemoAddresses().strategy),
+    isStrategyDelegated(),
+  ]);
 
   return NextResponse.json({
     success: true,
@@ -76,12 +96,13 @@ export async function GET() {
     enclaveValidator: TEE_VALIDATOR,
     teeRpcUrl: TEE_RPC_URL,
     attestationEngine: "MagicBlock Intel TDX PER",
-    hardwareMemory: "AES-128-XTS Encrypted Enclave Memory",
-    strategyProtection: "Hardware PER ACL Enforced",
-    sealedStrategyPda: STRATEGY_PDA,
-    delegated: true,
-    aclBlocked,
-    tdxAccountDataLength,
+    sealedStrategyPda: getDemoAddresses().strategy,
+    aclDemoAccount: ACL_DEMO_ACCOUNT,
+    delegated, // true / false / null (null = Solana RPC unavailable)
+    probes: { aclDemo, strategy },
+    // Back-compat summary: true only when the endpoint actually refused or hid the account.
+    aclBlocked: aclDemo.result === "denied" || aclDemo.result === "hidden",
+    tdxAccountDataLength: aclDemo.dataBytes,
     timestamp: new Date().toISOString(),
   });
 }

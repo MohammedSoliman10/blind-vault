@@ -8,5 +8,6 @@
 
 export * from "./demoSwapPool";
 export * from "./depositorPosition";
+export * from "./pendingOrder";
 export * from "./sealedStrategy";
 export * from "./vaultState";

@@ -54,7 +54,7 @@ export function SiteFooter({
           <div className="md:col-span-5">
             <BrandLogo showTagline={false} />
             <p className="type-small mt-6 max-w-[38ch] text-text-2">
-              A hedge fund you can verify, not see. Private AI strategy in Intel TDX, public risk
+              A hedge fund you can verify, not see. Private strategy thresholds in Intel TDX, public risk
               guardrails on Solana L1.
             </p>
             <p className="type-label mt-6 flex items-center gap-2 text-text-2">

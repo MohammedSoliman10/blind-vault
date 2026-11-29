@@ -14,3 +14,4 @@ next-env.d.ts
 blind-vault.txt
 .vercel
 .env*
+!.env.example

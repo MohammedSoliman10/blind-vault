@@ -14,6 +14,7 @@ const idl = JSON.parse(fs.readFileSync(idlPath, 'utf-8'));
 const PROGRAM_ID = new web3.PublicKey(idl.address);
 const SBF_PATH = path.resolve(process.cwd(), 'target/deploy/blind_vault.so');
 const MAGIC_PROGRAM_ID = 'Magic11111111111111111111111111111111111111';
+const DELEGATION_PROGRAM_ID = 'DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh';
 
 interface TestContext {
   svm: LiteSVM;
@@ -28,6 +29,7 @@ interface TestContext {
   attackerQuoteAta: web3.Keypair;
   vaultPda: web3.PublicKey;
   strategyPda: web3.PublicKey;
+  pendingOrderPda: web3.PublicKey;
   quoteVaultPda: web3.PublicKey;
   targetVaultPda: web3.PublicKey;
   depositorPosPda: web3.PublicKey;
@@ -41,6 +43,7 @@ interface TestContext {
 }
 
 function sendTx(svm: LiteSVM, tx: web3.Transaction, signers: web3.Keypair[]): TransactionMetadata | FailedTransactionMetadata {
+  svm.expireBlockhash();
   tx.recentBlockhash = svm.latestBlockhash();
   tx.feePayer = signers[0].publicKey;
   tx.sign(...signers);
@@ -72,6 +75,144 @@ function assertError(
       `[FAIL] ${label} failed with wrong error.\nExpected pattern: ${expectedPattern}\nActual logs:\n${logs}`
     );
   }
+}
+
+
+function readVault(ctx: TestContext): any {
+  const acc: any = ctx.svm.getAccount(ctx.vaultPda.toBase58() as any);
+  return ctx.program.coder.accounts.decode('vaultState', Buffer.from(acc.data));
+}
+
+function readOrder(ctx: TestContext): any {
+  const acc: any = ctx.svm.getAccount(ctx.pendingOrderPda.toBase58() as any);
+  return ctx.program.coder.accounts.decode('pendingOrder', Buffer.from(acc.data));
+}
+
+/** SPL token account balance (u64 at offset 64). */
+function tokenBal(ctx: TestContext, pk: web3.PublicKey): bigint {
+  const acc: any = ctx.svm.getAccount(pk.toBase58() as any);
+  return Buffer.from(acc.data).readBigUInt64LE(64);
+}
+
+/** Dual-asset NAV exactly as the program computes it (quote + target valued at pool price). */
+function navOf(ctx: TestContext): bigint {
+  const q = tokenBal(ctx, ctx.quoteVaultPda);
+  const t = tokenBal(ctx, ctx.targetVaultPda);
+  const pq = tokenBal(ctx, ctx.poolQuoteVaultPda);
+  const pb = tokenBal(ctx, ctx.poolBaseVaultPda);
+  return q + (pb > 0n ? (t * pq) / pb : 0n);
+}
+
+function poolAccounts(ctx: TestContext) {
+  return {
+    targetVault: ctx.targetVaultPda,
+    demoPool: ctx.demoPoolPda,
+    poolQuoteVault: ctx.poolQuoteVaultPda,
+    poolBaseVault: ctx.poolBaseVaultPda,
+  };
+}
+
+async function depositIx(ctx: TestContext, amount: number | bigint, who = ctx.depositor, pos = ctx.depositorPosPda, ata = ctx.depositorQuoteAta.publicKey) {
+  return ctx.program.methods.deposit(new anchor.BN(amount.toString()))
+    .accounts({
+      vault: ctx.vaultPda,
+      depositorPosition: pos,
+      quoteVault: ctx.quoteVaultPda,
+      ...poolAccounts(ctx),
+      depositorTokenAccount: ata,
+      depositor: who.publicKey,
+      tokenProgram: spl.TOKEN_PROGRAM_ID,
+      systemProgram: web3.SystemProgram.programId,
+    }).instruction();
+}
+
+async function depositFor(ctx: TestContext, amount: number | bigint, who = ctx.depositor, pos = ctx.depositorPosPda, ata = ctx.depositorQuoteAta.publicKey) {
+  const ix = await depositIx(ctx, amount, who, pos, ata);
+  assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(ix), [who]), `Deposit ${amount}`);
+}
+
+async function withdrawIx(ctx: TestContext, shares: number | bigint, who = ctx.depositor, pos = ctx.depositorPosPda, ata = ctx.depositorQuoteAta.publicKey) {
+  return ctx.program.methods.withdraw(new anchor.BN(shares.toString()))
+    .accounts({
+      vault: ctx.vaultPda,
+      depositorPosition: pos,
+      quoteVault: ctx.quoteVaultPda,
+      ...poolAccounts(ctx),
+      depositorTokenAccount: ata,
+      owner: who.publicKey,
+      tokenProgram: spl.TOKEN_PROGRAM_ID,
+    }).instruction();
+}
+
+async function withdrawFor(ctx: TestContext, shares: number | bigint, who = ctx.depositor, pos = ctx.depositorPosPda, ata = ctx.depositorQuoteAta.publicKey) {
+  const ix = await withdrawIx(ctx, shares, who, pos, ata);
+  return sendTx(ctx.svm, new web3.Transaction().add(ix), [who]);
+}
+
+async function evalSignal(ctx: TestContext, score: number, hashByte: number, nav: number) {
+  const ix = await ctx.program.methods.evaluateSignalPrivate(score, Array(32).fill(hashByte), new anchor.BN(nav))
+    .accounts({
+      strategy: ctx.strategyPda,
+      pendingOrder: ctx.pendingOrderPda,
+      vault: ctx.vaultPda,
+      strategist: ctx.strategist.publicKey,
+    }).instruction();
+  return sendTx(ctx.svm, new web3.Transaction().add(ix), [ctx.strategist]);
+}
+
+/** Executes the order currently committed in the PendingOrder slot (side and size come from the order). */
+async function trade(ctx: TestContext, pool?: { demoPool: web3.PublicKey; poolQuoteVault: web3.PublicKey; poolBaseVault: web3.PublicKey }) {
+  const ix = await ctx.program.methods.executeBoundedTrade()
+    .accounts({
+      vault: ctx.vaultPda,
+      pendingOrder: ctx.pendingOrderPda,
+      quoteVault: ctx.quoteVaultPda,
+      targetVault: ctx.targetVaultPda,
+      demoPool: pool?.demoPool ?? ctx.demoPoolPda,
+      poolQuoteVault: pool?.poolQuoteVault ?? ctx.poolQuoteVaultPda,
+      poolBaseVault: pool?.poolBaseVault ?? ctx.poolBaseVaultPda,
+      strategist: ctx.strategist.publicKey,
+      tokenProgram: spl.TOKEN_PROGRAM_ID,
+    }).instruction();
+  return sendTx(ctx.svm, new web3.Transaction().add(ix), [ctx.strategist]);
+}
+
+async function haltVault(ctx: TestContext, bps = 600) {
+  const ix = await ctx.program.methods.simulateMarketMove(bps)
+    .accounts({ vault: ctx.vaultPda, strategist: ctx.strategist.publicKey }).instruction();
+  assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(ix), [ctx.strategist]), 'Halt vault');
+}
+
+async function resetBreakerIx(ctx: TestContext, signer: web3.Keypair) {
+  return ctx.program.methods.resetBreaker()
+    .accounts({
+      vault: ctx.vaultPda,
+      quoteVault: ctx.quoteVaultPda,
+      targetVault: ctx.targetVaultPda,
+      demoPool: ctx.demoPoolPda,
+      poolQuoteVault: ctx.poolQuoteVaultPda,
+      poolBaseVault: ctx.poolBaseVaultPda,
+      strategist: signer.publicKey,
+    }).instruction();
+}
+
+// Rewrite an account's data and/or owner inside LiteSVM (used to simulate delegation and price crashes).
+function patchAccount(svm: LiteSVM, pk: web3.PublicKey, mutate: (data: Uint8Array) => void, newOwner?: string) {
+  const acc: any = svm.getAccount(pk.toBase58() as any);
+  const data = new Uint8Array(acc.data);
+  mutate(data);
+  svm.setAccount({
+    address: pk.toBase58(),
+    data,
+    executable: acc.executable,
+    lamports: acc.lamports,
+    programAddress: newOwner ?? acc.programAddress,
+    space: BigInt(data.length),
+  } as any);
+}
+
+function setTokenBalance(ctx: TestContext, pk: web3.PublicKey, amount: bigint) {
+  patchAccount(ctx.svm, pk, (d) => Buffer.from(d.buffer, d.byteOffset + 64, 8).writeBigUInt64LE(amount));
 }
 
 async function setupTestContext(): Promise<TestContext> {
@@ -156,6 +297,7 @@ async function setupTestContext(): Promise<TestContext> {
 
   const [vaultPda] = web3.PublicKey.findProgramAddressSync([Buffer.from('vault'), vaultIdBuffer], PROGRAM_ID);
   const [strategyPda] = web3.PublicKey.findProgramAddressSync([Buffer.from('strategy'), vaultPda.toBuffer()], PROGRAM_ID);
+  const [pendingOrderPda] = web3.PublicKey.findProgramAddressSync([Buffer.from('order'), vaultPda.toBuffer()], PROGRAM_ID);
   const [quoteVaultPda] = web3.PublicKey.findProgramAddressSync([Buffer.from('quote_vault'), vaultPda.toBuffer()], PROGRAM_ID);
   const [targetVaultPda] = web3.PublicKey.findProgramAddressSync([Buffer.from('target_vault'), vaultPda.toBuffer()], PROGRAM_ID);
 
@@ -215,6 +357,16 @@ async function setupTestContext(): Promise<TestContext> {
     }).instruction();
   assertSuccess(sendTx(svm, new web3.Transaction().add(initVaultIx), [strategist]), 'Initialize Vault');
 
+  // Create the public PendingOrder slot (the only strategy-derived data the L1 firewall reads)
+  const initOrderIx = await program.methods.initPendingOrder()
+    .accounts({
+      vault: vaultPda,
+      pendingOrder: pendingOrderPda,
+      strategist: strategist.publicKey,
+      systemProgram: web3.SystemProgram.programId,
+    }).instruction();
+  assertSuccess(sendTx(svm, new web3.Transaction().add(initOrderIx), [strategist]), 'Initialize PendingOrder');
+
   // Initialize Approved Demo Swap Pool
   const initPoolIx = await program.methods.initializeDemoPool(30)
     .accounts({
@@ -268,6 +420,7 @@ async function setupTestContext(): Promise<TestContext> {
     attackerQuoteAta,
     vaultPda,
     strategyPda,
+    pendingOrderPda,
     quoteVaultPda,
     targetVaultPda,
     depositorPosPda,
@@ -282,417 +435,321 @@ async function setupTestContext(): Promise<TestContext> {
 }
 
 async function runTestSuite() {
+  const results: string[] = [];
+  const section = (title: string) => console.log(`TEST ${results.length + 1}: ${title}`);
+  const pass = (msg: string) => { results.push(msg); console.log(`  ✓ ${msg}\n`); };
+  const NOT_STRATEGIST = /ConstraintHasOne|0x7d1|2001/i;
+
   console.log('========================================================================');
-  console.log('  BLIND VAULT: LITESVM ON-CHAIN EXPLOIT PROOF TEST SUITE (PHASE 2)');
+  console.log('  BLIND VAULT: LITESVM ON-CHAIN EXPLOIT PROOF TEST SUITE');
   console.log('========================================================================\n');
 
-  // -------------------------------------------------------------------------
-  // Test 1: Valid Vault Lifecycle (Happy Path)
-  // -------------------------------------------------------------------------
-  console.log('TEST 1: Valid Vault Lifecycle (Deposit -> Private Signal -> Bounded Trade -> Withdraw)...');
+  // 1 ----------------------------------------------------------------------
+  section('Valid lifecycle (deposit -> private signal -> bounded BUY -> partial withdraw)...');
   {
     const ctx = await setupTestContext();
+    await depositFor(ctx, 1_000_000);
+    assertSuccess(await evalSignal(ctx, 85, 0xaa, 1_000_000), 'Private signal evaluation');
+    const order = readOrder(ctx);
+    assert.strictEqual(order.side, 1);
+    assert.strictEqual(order.amount.toString(), '150000');
+    assertSuccess(await trade(ctx), 'Execute bounded trade (order = 15% of NAV)');
+    assert.strictEqual(readVault(ctx).tradeNonce.toString(), '1');
+    assert.ok(tokenBal(ctx, ctx.targetVaultPda) > 0n, 'target tokens acquired');
 
-    // 1. Depositor deposits 1,000,000 quote tokens
-    const depositIx = await ctx.program.methods.deposit(new anchor.BN(1_000_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        depositorPosition: ctx.depositorPosPda,
-        quoteVault: ctx.quoteVaultPda,
-        depositorTokenAccount: ctx.depositorQuoteAta.publicKey,
-        depositor: ctx.depositor.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-        systemProgram: web3.SystemProgram.programId,
-      }).instruction();
-    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(depositIx), [ctx.depositor]), 'Deposit 1,000,000 Quote');
-
-    // 2. Private signal evaluation inside enclave (Catalyst score 85 >= 75 buy trigger)
-    const signalHash = Array(32).fill(0xaa);
-    const evalIx = await ctx.program.methods.evaluateSignalPrivate(85, signalHash, new anchor.BN(1_000_000))
-      .accounts({
-        strategy: ctx.strategyPda,
-        vault: ctx.vaultPda,
-        strategist: ctx.strategist.publicKey,
-      }).instruction();
-    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(evalIx), [ctx.strategist]), 'Private Signal Evaluation (Enclave)');
-
-    // 3. Execute bounded trade: 150,000 (15% <= 20% max position cap)
-    const tradeIx = await ctx.program.methods.executeBoundedTrade(new anchor.BN(150_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        strategy: ctx.strategyPda,
-        quoteVault: ctx.quoteVaultPda,
-        targetVault: ctx.targetVaultPda,
-        demoPool: ctx.demoPoolPda,
-        poolQuoteVault: ctx.poolQuoteVaultPda,
-        poolBaseVault: ctx.poolBaseVaultPda,
-        strategist: ctx.strategist.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-      }).instruction();
-    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(tradeIx), [ctx.strategist]), 'Execute Bounded Trade (15% NAV)');
-
-    // 4. Depositor withdraws 500,000 shares
-    const withdrawIx = await ctx.program.methods.withdraw(new anchor.BN(500_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        depositorPosition: ctx.depositorPosPda,
-        quoteVault: ctx.quoteVaultPda,
-        depositorTokenAccount: ctx.depositorQuoteAta.publicKey,
-        owner: ctx.depositor.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-      }).instruction();
-    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(withdrawIx), [ctx.depositor]), 'Withdraw 500,000 Shares');
-
-    console.log('  ✓ Happy path executed cleanly (deposit, private eval, bounded trade, withdrawal).\n');
+    const before = tokenBal(ctx, ctx.depositorQuoteAta.publicKey);
+    assertSuccess(await withdrawFor(ctx, 500_000), 'Withdraw 50% of shares');
+    const got = tokenBal(ctx, ctx.depositorQuoteAta.publicKey) - before;
+    assert.ok(got > 490_000n && got < 510_000n, `withdraw paid ~500k of dual-asset NAV (got ${got})`);
+    pass('Deposit, enclave order, bounded buy and a dual-asset withdrawal all work end to end.');
   }
 
-  // -------------------------------------------------------------------------
-  // Test 2: Attack 1 (Unauthorized Enclave Modification / Peek Rejection)
-  // -------------------------------------------------------------------------
-  console.log('TEST 2: Attack 1 Rejection (Attacker attempts unauthorized enclave strategy modification)...');
+  // 2 ----------------------------------------------------------------------
+  section('Attack 1: attacker tries to re-seal the strategy...');
   {
     const ctx = await setupTestContext();
-
-    // Attacker tries to modify strategy parameters using init_and_seal_strategy with attacker signer
-    const maliciousSealIx = await ctx.program.methods.initAndSealStrategy(99, 10, 5000)
-      .accounts({
-        strategy: ctx.strategyPda,
-        vault: ctx.vaultPda,
-        strategist: ctx.attacker.publicKey,
-      }).instruction();
-    const res = sendTx(ctx.svm, new web3.Transaction().add(maliciousSealIx), [ctx.attacker]);
-    assertError(res, /ConstraintRaw|has_one|Error Code/i, 'Unauthorized Enclave Seal Attempt');
-
-    console.log('  ✓ Unauthorized enclave strategy tampering rejected on-chain.');
-    console.log('  ℹ Note: Live Intel TDX Hardware PER ACL (getAccountInfo denied without authToken) is verified on Devnet in Phase 3.\n');
+    const ix = await ctx.program.methods.initAndSealStrategy(1, 99, 9000)
+      .accounts({ strategy: ctx.strategyPda, vault: ctx.vaultPda, strategist: ctx.attacker.publicKey }).instruction();
+    assertError(sendTx(ctx.svm, new web3.Transaction().add(ix), [ctx.attacker]), NOT_STRATEGIST, 'Unauthorized seal');
+    pass('init_and_seal_strategy rejects non-strategists (ConstraintHasOne).');
   }
 
-  // -------------------------------------------------------------------------
-  // Test 3: Attack 2 (Operator/Strategist Theft Rejection)
-  // -------------------------------------------------------------------------
-  console.log('TEST 3: Attack 2 Rejection (Strategist attempts unauthorized withdrawal on depositor position)...');
+  // 3 ----------------------------------------------------------------------
+  section("Attack 2: attacker passes a victim's position to withdraw...");
   {
     const ctx = await setupTestContext();
-
-    // Depositor deposits 1,000,000 quote tokens
-    const depIx = await ctx.program.methods.deposit(new anchor.BN(1_000_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        depositorPosition: ctx.depositorPosPda,
-        quoteVault: ctx.quoteVaultPda,
-        depositorTokenAccount: ctx.depositorQuoteAta.publicKey,
-        depositor: ctx.depositor.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-        systemProgram: web3.SystemProgram.programId,
-      }).instruction();
-    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(depIx), [ctx.depositor]), 'Depositor Deposit');
-
-    // Operator/Strategist attempts to call withdraw on depositor's position into strategist's account
-    const strategistAta = web3.Keypair.generate();
-    const createAtaTx = new web3.Transaction().add(
-      web3.SystemProgram.createAccount({
-        fromPubkey: ctx.strategist.publicKey,
-        newAccountPubkey: strategistAta.publicKey,
-        space: spl.ACCOUNT_SIZE,
-        lamports: 2_039_280,
-        programId: spl.TOKEN_PROGRAM_ID,
-      }),
-      spl.createInitializeAccountInstruction(strategistAta.publicKey, ctx.quoteMint.publicKey, ctx.strategist.publicKey)
-    );
-    assertSuccess(sendTx(ctx.svm, createAtaTx, [ctx.strategist, strategistAta]), 'Create Strategist ATA');
-
-    const theftWithdrawIx = await ctx.program.methods.withdraw(new anchor.BN(1_000_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        depositorPosition: ctx.depositorPosPda,
-        quoteVault: ctx.quoteVaultPda,
-        depositorTokenAccount: strategistAta.publicKey,
-        owner: ctx.strategist.publicKey, // Strategist signs instead of Depositor
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-      }).instruction();
-    const res = sendTx(ctx.svm, new web3.Transaction().add(theftWithdrawIx), [ctx.strategist]);
-    assertError(res, /UnauthorizedDepositor|ConstraintHasOne|ConstraintSeeds/i, 'Operator Theft Attempt');
-
-    console.log('  ✓ Operator theft rejected: Strategist cannot drain depositor shares (has_one = owner / seeds constraint enforced).\n');
+    await depositFor(ctx, 1_000_000);
+    const res = await withdrawFor(ctx, 100_000, ctx.attacker, ctx.depositorPosPda, ctx.attackerQuoteAta.publicKey);
+    assertError(res, /ConstraintSeeds|0x7d6|2006/i, 'Operator theft attempt');
+    pass("A position PDA is derived from the signer, so another user's position cannot be drained (ConstraintSeeds).");
   }
 
-  // -------------------------------------------------------------------------
-  // Test 4: Attack 3a (Oversized Swap Rejection: >20% NAV)
-  // -------------------------------------------------------------------------
-  console.log('TEST 4: Attack 3a Rejection (Strategist attempts oversized trade exceeding 20% NAV cap)...');
+  // 4 ----------------------------------------------------------------------
+  section('Attack 3a: an order above the 20% NAV cap is rejected...');
   {
     const ctx = await setupTestContext();
-
-    // Depositor deposits 1,000,000 quote tokens (NAV = 1,000,000)
-    const depIx = await ctx.program.methods.deposit(new anchor.BN(1_000_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        depositorPosition: ctx.depositorPosPda,
-        quoteVault: ctx.quoteVaultPda,
-        depositorTokenAccount: ctx.depositorQuoteAta.publicKey,
-        depositor: ctx.depositor.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-        systemProgram: web3.SystemProgram.programId,
-      }).instruction();
-    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(depIx), [ctx.depositor]), 'Deposit 1,000,000');
-
-    // Private signal generates pending order nonce = 1
-    const evalIx = await ctx.program.methods.evaluateSignalPrivate(85, Array(32).fill(1), new anchor.BN(1_000_000))
-      .accounts({
-        strategy: ctx.strategyPda,
-        vault: ctx.vaultPda,
-        strategist: ctx.strategist.publicKey,
-      }).instruction();
-    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(evalIx), [ctx.strategist]), 'Private Eval');
-
-    // Attempt trade of 250,000 quote tokens (25% > 20% max_position_bps limit of 200,000)
-    const oversizedTradeIx = await ctx.program.methods.executeBoundedTrade(new anchor.BN(250_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        strategy: ctx.strategyPda,
-        quoteVault: ctx.quoteVaultPda,
-        targetVault: ctx.targetVaultPda,
-        demoPool: ctx.demoPoolPda,
-        poolQuoteVault: ctx.poolQuoteVaultPda,
-        poolBaseVault: ctx.poolBaseVaultPda,
-        strategist: ctx.strategist.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-      }).instruction();
-    const res = sendTx(ctx.svm, new web3.Transaction().add(oversizedTradeIx), [ctx.strategist]);
-    assertError(res, /ExceedsMaxPositionCap|0x1771|6001/i, 'Oversized Swap Attempt');
-
-    console.log('  ✓ Oversized trade rejected: 25% trade rejected on-chain by ExceedsMaxPositionCap (cap: 20%).\n');
+    await depositFor(ctx, 1_000_000);
+    // A misbehaving evaluator reports a NAV of 2,000,000 -> 15% order = 300,000 > 20% of the real NAV (200,000)
+    assertSuccess(await evalSignal(ctx, 90, 4, 2_000_000), 'Inflated-NAV evaluation');
+    assertError(await trade(ctx), /ExceedsMaxPositionCap|0x1771|6001/i, 'Oversized order');
+    pass('Oversized order rejected with ExceedsMaxPositionCap.');
   }
 
-  // -------------------------------------------------------------------------
-  // Test 5: Attack 3b (Unapproved Mint Rejection)
-  // -------------------------------------------------------------------------
-  console.log('TEST 5: Attack 3b Rejection (Strategist attempts trade targeting non-allowlisted unapproved mint)...');
+  // 5 ----------------------------------------------------------------------
+  section('Attack 3b: trade routed through a pool for a non-allowlisted mint...');
   {
     const ctx = await setupTestContext();
-
-    // Deposit 1,000,000 quote tokens
-    const depIx = await ctx.program.methods.deposit(new anchor.BN(1_000_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        depositorPosition: ctx.depositorPosPda,
-        quoteVault: ctx.quoteVaultPda,
-        depositorTokenAccount: ctx.depositorQuoteAta.publicKey,
-        depositor: ctx.depositor.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-        systemProgram: web3.SystemProgram.programId,
-      }).instruction();
-    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(depIx), [ctx.depositor]), 'Deposit');
-
-    // Private signal generates pending order nonce = 1
-    const evalIx = await ctx.program.methods.evaluateSignalPrivate(85, Array(32).fill(2), new anchor.BN(1_000_000))
-      .accounts({
-        strategy: ctx.strategyPda,
-        vault: ctx.vaultPda,
-        strategist: ctx.strategist.publicKey,
-      }).instruction();
-    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(evalIx), [ctx.strategist]), 'Private Eval');
-
-    // Attempt trade targeting unapproved pool
-    const unapprovedTradeIx = await ctx.program.methods.executeBoundedTrade(new anchor.BN(100_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        strategy: ctx.strategyPda,
-        quoteVault: ctx.quoteVaultPda,
-        targetVault: ctx.targetVaultPda,
-        demoPool: ctx.unapprovedPoolPda,
-        poolQuoteVault: ctx.unapprovedPoolQuoteVaultPda,
-        poolBaseVault: ctx.unapprovedPoolBaseVaultPda,
-        strategist: ctx.strategist.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-      }).instruction();
-    const res = sendTx(ctx.svm, new web3.Transaction().add(unapprovedTradeIx), [ctx.strategist]);
-    assertError(res, /UnapprovedMint|0x1772|6002/i, 'Unapproved Token Swap Attempt');
-
-    console.log('  ✓ Unapproved token trade rejected on-chain by UnapprovedMint.\n');
+    await depositFor(ctx, 1_000_000);
+    assertSuccess(await evalSignal(ctx, 85, 5, 1_000_000), 'Eval');
+    const res = await trade(ctx, { demoPool: ctx.unapprovedPoolPda, poolQuoteVault: ctx.unapprovedPoolQuoteVaultPda, poolBaseVault: ctx.unapprovedPoolBaseVaultPda });
+    assertError(res, /UnapprovedMint|0x1772|6002/i, 'Unapproved mint');
+    pass('Non-allowlisted target mint rejected with UnapprovedMint.');
   }
 
-  // -------------------------------------------------------------------------
-  // Test 6: Attack 4 (Drawdown Breaker Trips & Blocks Subsequent Trades)
-  // -------------------------------------------------------------------------
-  console.log('TEST 6: Attack 4 Rejection (Simulate -6% crash -> trips 5% daily loss limit -> halts vault)...');
+  // 6 ----------------------------------------------------------------------
+  section('Attack 4: halted vault blocks trades...');
   {
     const ctx = await setupTestContext();
-
-    // Deposit 1,000,000 quote tokens
-    const depIx = await ctx.program.methods.deposit(new anchor.BN(1_000_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        depositorPosition: ctx.depositorPosPda,
-        quoteVault: ctx.quoteVaultPda,
-        depositorTokenAccount: ctx.depositorQuoteAta.publicKey,
-        depositor: ctx.depositor.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-        systemProgram: web3.SystemProgram.programId,
-      }).instruction();
-    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(depIx), [ctx.depositor]), 'Deposit');
-
-    // Simulate market price move: -6% (600 bps >= 500 bps limit)
-    const crashIx = await ctx.program.methods.simulateMarketMove(600)
-      .accounts({
-        vault: ctx.vaultPda,
-        strategist: ctx.strategist.publicKey,
-      }).instruction();
-    const crashRes = sendTx(ctx.svm, new web3.Transaction().add(crashIx), [ctx.strategist]);
-    assertSuccess(crashRes, 'Simulate Market Drop -6% (Trips Circuit Breaker)');
-
-    // Verify vault is halted in account state
-    const vaultAcc = ctx.svm.getAccount(ctx.vaultPda.toBase58() as any);
-    assert(vaultAcc && 'data' in vaultAcc, 'Vault account exists');
-    const decodedVault = ctx.program.coder.accounts.decode('vaultState', Buffer.from(vaultAcc.data));
-    assert.strictEqual(decodedVault.isHalted, true, 'Vault isHalted flag must be true');
-
-    // Subsequent trade attempts must fail with VaultIsHalted (Error 6000 / 0x1770)
-    const tradeIx = await ctx.program.methods.executeBoundedTrade(new anchor.BN(100_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        strategy: ctx.strategyPda,
-        quoteVault: ctx.quoteVaultPda,
-        targetVault: ctx.targetVaultPda,
-        demoPool: ctx.demoPoolPda,
-        poolQuoteVault: ctx.poolQuoteVaultPda,
-        poolBaseVault: ctx.poolBaseVaultPda,
-        strategist: ctx.strategist.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-      }).instruction();
-    const tradeRes = sendTx(ctx.svm, new web3.Transaction().add(tradeIx), [ctx.strategist]);
-    assertError(tradeRes, /VaultIsHalted|0x1770|6000/i, 'Subsequent Trade After Circuit Breaker Halt');
-
-    console.log('  ✓ 5% Rolling loss breaker tripped (is_halted = true), subsequent trades blocked by VaultIsHalted.\n');
+    await depositFor(ctx, 1_000_000);
+    assertSuccess(await evalSignal(ctx, 85, 6, 1_000_000), 'Eval');
+    await haltVault(ctx);
+    assert.strictEqual(readVault(ctx).isHalted, true);
+    assertError(await trade(ctx), /VaultIsHalted|0x1770|6000/i, 'Trade while halted');
+    pass('Strategist-triggered halt persists and trades revert with VaultIsHalted.');
   }
 
-  // -------------------------------------------------------------------------
-  // Test 7: Emergency Depositor Exit (100% Capital Recovery During Halt)
-  // -------------------------------------------------------------------------
-  console.log('TEST 7: Emergency Escape Hatch (Depositor withdraws 100% of funds while vault is halted)...');
+  // 7 ----------------------------------------------------------------------
+  section('Escape hatch: depositor withdraws 100% while the vault is halted...');
   {
     const ctx = await setupTestContext();
-
-    // Depositor deposits 1,000,000 quote tokens
-    const depIx = await ctx.program.methods.deposit(new anchor.BN(1_000_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        depositorPosition: ctx.depositorPosPda,
-        quoteVault: ctx.quoteVaultPda,
-        depositorTokenAccount: ctx.depositorQuoteAta.publicKey,
-        depositor: ctx.depositor.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-        systemProgram: web3.SystemProgram.programId,
-      }).instruction();
-    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(depIx), [ctx.depositor]), 'Deposit 1,000,000');
-
-    // Halt the vault via market crash
-    const crashIx = await ctx.program.methods.simulateMarketMove(600)
-      .accounts({
-        vault: ctx.vaultPda,
-        strategist: ctx.strategist.publicKey,
-      }).instruction();
-    sendTx(ctx.svm, new web3.Transaction().add(crashIx), [ctx.strategist]);
-
-    // Emergency withdrawal: Depositor withdraws 100% (1,000,000 shares)
-    const emergencyWithdrawIx = await ctx.program.methods.withdraw(new anchor.BN(1_000_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        depositorPosition: ctx.depositorPosPda,
-        quoteVault: ctx.quoteVaultPda,
-        depositorTokenAccount: ctx.depositorQuoteAta.publicKey,
-        owner: ctx.depositor.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-      }).instruction();
-    const withdrawRes = sendTx(ctx.svm, new web3.Transaction().add(emergencyWithdrawIx), [ctx.depositor]);
-    assertSuccess(withdrawRes, 'Emergency Depositor Exit During Vault Halt');
-
-    // Confirm depositor received funds and total shares is 0
-    const vaultAcc = ctx.svm.getAccount(ctx.vaultPda.toBase58() as any);
-    assert(vaultAcc && 'data' in vaultAcc, 'Vault account exists');
-    const decodedVault = ctx.program.coder.accounts.decode('vaultState', Buffer.from(vaultAcc.data));
-    assert.strictEqual(decodedVault.totalShares.toNumber(), 0, 'Total shares must be 0 after 100% exit');
-
-    const depositorPosAcc = ctx.svm.getAccount(ctx.depositorPosPda.toBase58() as any);
-    assert(depositorPosAcc && 'data' in depositorPosAcc, 'Depositor position exists');
-    const decodedPos = ctx.program.coder.accounts.decode('depositorPosition', Buffer.from(depositorPosAcc.data));
-    assert.strictEqual(decodedPos.shares.toNumber(), 0, 'Depositor shares must be 0');
-
-    console.log('  ✓ Emergency Exit succeeded: Depositor successfully withdrew 100% of funds while vault was halted.\n');
+    await depositFor(ctx, 1_000_000);
+    await haltVault(ctx);
+    const before = tokenBal(ctx, ctx.depositorQuoteAta.publicKey);
+    assertSuccess(await withdrawFor(ctx, 1_000_000), 'Withdraw all while halted');
+    const got = tokenBal(ctx, ctx.depositorQuoteAta.publicKey) - before;
+    assert.ok(got >= 999_999n && got <= 1_000_000n, `full value returned (got ${got})`);
+    pass('Withdrawals ignore the halt flag.');
   }
 
-  // -------------------------------------------------------------------------
-  // Test 8: Replay Attack Guard (Reusing old trade nonce reverts)
-  // -------------------------------------------------------------------------
-  console.log('TEST 8: Replay Attack Prevention (Reusing expired/stale trade nonce reverts)...');
+  // 8 ----------------------------------------------------------------------
+  section('Replay: executing the same committed order twice reverts...');
   {
     const ctx = await setupTestContext();
+    await depositFor(ctx, 1_000_000);
+    assertSuccess(await evalSignal(ctx, 85, 8, 1_000_000), 'Eval');
+    assertSuccess(await trade(ctx), 'First execution');
+    assertError(await trade(ctx), /InvalidTradeNonce|0x1774|6004/i, 'Replay');
+    pass('Replay rejected with InvalidTradeNonce.');
+  }
 
-    // Deposit 1,000,000
-    const depIx = await ctx.program.methods.deposit(new anchor.BN(1_000_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        depositorPosition: ctx.depositorPosPda,
-        quoteVault: ctx.quoteVaultPda,
-        depositorTokenAccount: ctx.depositorQuoteAta.publicKey,
-        depositor: ctx.depositor.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-        systemProgram: web3.SystemProgram.programId,
-      }).instruction();
-    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(depIx), [ctx.depositor]), 'Deposit');
+  // 9 ----------------------------------------------------------------------
+  section('P0.1: an outsider cannot call simulate_market_move; the strategist can...');
+  {
+    const ctx = await setupTestContext();
+    const bad = await ctx.program.methods.simulateMarketMove(9000)
+      .accounts({ vault: ctx.vaultPda, strategist: ctx.attacker.publicKey }).instruction();
+    assertError(sendTx(ctx.svm, new web3.Transaction().add(bad), [ctx.attacker]), NOT_STRATEGIST, 'Outsider halt');
+    assert.strictEqual(readVault(ctx).isHalted, false);
+    await haltVault(ctx);
+    assert.strictEqual(readVault(ctx).isHalted, true);
+    pass('Outsider halt fails with ConstraintHasOne (2001); the strategist call succeeds.');
+  }
 
-    // Signal eval #1 -> sets pending_nonce = 1
-    const evalIx = await ctx.program.methods.evaluateSignalPrivate(85, Array(32).fill(3), new anchor.BN(1_000_000))
-      .accounts({
-        strategy: ctx.strategyPda,
-        vault: ctx.vaultPda,
-        strategist: ctx.strategist.publicKey,
-      }).instruction();
-    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(evalIx), [ctx.strategist]), 'Private Eval #1');
+  // 10 ---------------------------------------------------------------------
+  section('P0.1: reset_breaker authorization, state reset and resumed trading...');
+  {
+    const ctx = await setupTestContext();
+    await depositFor(ctx, 1_000_000);
 
-    // Trade #1 succeeds (pending_nonce = 1 == vault.trade_nonce (0) + 1 -> vault.trade_nonce becomes 1)
-    const tradeIx = await ctx.program.methods.executeBoundedTrade(new anchor.BN(100_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        strategy: ctx.strategyPda,
-        quoteVault: ctx.quoteVaultPda,
-        targetVault: ctx.targetVaultPda,
-        demoPool: ctx.demoPoolPda,
-        poolQuoteVault: ctx.poolQuoteVaultPda,
-        poolBaseVault: ctx.poolBaseVaultPda,
-        strategist: ctx.strategist.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-      }).instruction();
-    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(tradeIx), [ctx.strategist]), 'Execute Trade #1');
+    const notHalted = await resetBreakerIx(ctx, ctx.strategist);
+    assertError(sendTx(ctx.svm, new web3.Transaction().add(notHalted), [ctx.strategist]), /VaultNotHalted|0x1779|6009/i, 'Reset on active vault');
 
-    // Expire blockhash so subsequent tx has a fresh blockhash in LiteSVM transaction history
-    ctx.svm.expireBlockhash();
+    await haltVault(ctx);
+    const outsider = await resetBreakerIx(ctx, ctx.attacker);
+    assertError(sendTx(ctx.svm, new web3.Transaction().add(outsider), [ctx.attacker]), NOT_STRATEGIST, 'Outsider reset');
 
-    // Attempting Trade #2 WITHOUT a new private evaluation uses the old nonce -> must revert with InvalidTradeNonce
-    const replayTradeIx = await ctx.program.methods.executeBoundedTrade(new anchor.BN(100_000))
-      .accounts({
-        vault: ctx.vaultPda,
-        strategy: ctx.strategyPda,
-        quoteVault: ctx.quoteVaultPda,
-        targetVault: ctx.targetVaultPda,
-        demoPool: ctx.demoPoolPda,
-        poolQuoteVault: ctx.poolQuoteVaultPda,
-        poolBaseVault: ctx.poolBaseVaultPda,
-        strategist: ctx.strategist.publicKey,
-        tokenProgram: spl.TOKEN_PROGRAM_ID,
-      }).instruction();
-    const replayRes = sendTx(ctx.svm, new web3.Transaction().add(replayTradeIx), [ctx.strategist]);
-    assertError(replayRes, /InvalidTradeNonce|0x1774|6004/i, 'Replay Trade with Stale Nonce');
+    const good = await resetBreakerIx(ctx, ctx.strategist);
+    assertSuccess(sendTx(ctx.svm, new web3.Transaction().add(good), [ctx.strategist]), 'Strategist reset');
+    const v = readVault(ctx);
+    assert.strictEqual(v.isHalted, false);
+    assert.strictEqual(v.windowHighWaterNav.toString(), navOf(ctx).toString());
 
-    console.log('  ✓ Replay attack blocked: Stale trade nonce rejected on-chain by InvalidTradeNonce.\n');
+    assertSuccess(await evalSignal(ctx, 85, 10, 1_000_000), 'Eval after reset');
+    assertSuccess(await trade(ctx), 'Trade after reset');
+    pass('reset_breaker: VaultNotHalted on an active vault, strategist-only, high-water mark = NAV, trading resumes.');
+  }
+
+  // 11 ---------------------------------------------------------------------
+  section('Real drawdown breaker (pool price crashes after a trade -> next trade rejected)...');
+  {
+    const ctx = await setupTestContext();
+    await depositFor(ctx, 1_000_000);
+    assertSuccess(await evalSignal(ctx, 85, 11, 1_000_000), 'Eval #1');
+    assertSuccess(await trade(ctx), 'Trade #1 sets the high-water mark');
+    setTokenBalance(ctx, ctx.poolQuoteVaultPda, tokenBal(ctx, ctx.poolQuoteVaultPda) / 2n);
+    assertSuccess(await evalSignal(ctx, 90, 12, 1_000_000), 'Eval #2');
+    assertError(await trade(ctx), /DailyDrawdownHalted|0x1773|6003/i, 'Trade after >5% NAV drawdown');
+    pass('A >5% NAV drawdown rejects the trade with DailyDrawdownHalted.');
+  }
+
+  // 12 ---------------------------------------------------------------------
+  section('P1.5: a HOLD decision cannot execute...');
+  {
+    const ctx = await setupTestContext();
+    await depositFor(ctx, 1_000_000);
+    assertSuccess(await evalSignal(ctx, 85, 20, 1_000_000), 'Eval buy');
+    assertSuccess(await evalSignal(ctx, 50, 21, 1_000_000), 'Eval hold overwrites the order');
+    assert.strictEqual(readOrder(ctx).side, 0);
+    assertError(await trade(ctx), /NoPendingOrder|0x177a|6010/i, 'Trade after hold');
+    pass('HOLD reverts with NoPendingOrder.');
+  }
+
+  // 13 ---------------------------------------------------------------------
+  section('P1.5: a SELL decision swaps target tokens back to quote...');
+  {
+    const ctx = await setupTestContext();
+    await depositFor(ctx, 1_000_000);
+    assertSuccess(await evalSignal(ctx, 85, 30, 1_000_000), 'Eval buy');
+    assertSuccess(await trade(ctx), 'Buy');
+    const quoteBefore = tokenBal(ctx, ctx.quoteVaultPda);
+    const targetBefore = tokenBal(ctx, ctx.targetVaultPda);
+    assertSuccess(await evalSignal(ctx, 10, 31, 1_000_000), 'Eval sell (score 10 <= 30)');
+    assert.strictEqual(readOrder(ctx).side, 2);
+    assertSuccess(await trade(ctx), 'Sell');
+    assert.ok(tokenBal(ctx, ctx.quoteVaultPda) > quoteBefore, 'quote balance increased');
+    assert.ok(tokenBal(ctx, ctx.targetVaultPda) < targetBefore, 'target balance decreased');
+    assert.strictEqual(readVault(ctx).tradeNonce.toString(), '2');
+    pass('Sell leg executes (target -> quote) from the committed order.');
+  }
+
+  // 14 ---------------------------------------------------------------------
+  section('Order account must be owned by this program or the delegation program...');
+  {
+    const ctx = await setupTestContext();
+    await depositFor(ctx, 1_000_000);
+    assertSuccess(await evalSignal(ctx, 85, 40, 1_000_000), 'Eval');
+    patchAccount(ctx.svm, ctx.pendingOrderPda, () => {}, web3.SystemProgram.programId.toBase58());
+    assertError(await trade(ctx), /InvalidOrderAccount|0x177c|6012/i, 'Foreign-owned order');
+    patchAccount(ctx.svm, ctx.pendingOrderPda, () => {}, DELEGATION_PROGRAM_ID);
+    assertSuccess(await trade(ctx), 'Trade from a delegation-owned (enclave-committed) order');
+    pass('Committed (delegation-owned) orders are accepted; any other owner is rejected.');
+  }
+
+  // 15 ---------------------------------------------------------------------
+  section('Only the strategist can evaluate signals or publish orders...');
+  {
+    const ctx = await setupTestContext();
+    const publishIx = await ctx.program.methods.publishOrder()
+      .accounts({ vault: ctx.vaultPda, pendingOrder: ctx.pendingOrderPda, strategist: ctx.attacker.publicKey }).instruction();
+    assertError(sendTx(ctx.svm, new web3.Transaction().add(publishIx), [ctx.attacker]), NOT_STRATEGIST, 'Attacker publish_order');
+    const evalIx = await ctx.program.methods.evaluateSignalPrivate(99, Array(32).fill(9), new anchor.BN(1_000_000))
+      .accounts({ strategy: ctx.strategyPda, pendingOrder: ctx.pendingOrderPda, vault: ctx.vaultPda, strategist: ctx.attacker.publicKey }).instruction();
+    assertError(sendTx(ctx.svm, new web3.Transaction().add(evalIx), [ctx.attacker]), NOT_STRATEGIST, 'Attacker evaluate_signal_private');
+    pass('evaluate_signal_private and publish_order reject non-strategists.');
+  }
+
+  // 16 ---------------------------------------------------------------------
+  section('A skipped order no longer deadlocks the vault...');
+  {
+    const ctx = await setupTestContext();
+    await depositFor(ctx, 1_000_000);
+    assertSuccess(await evalSignal(ctx, 85, 50, 1_000_000), 'Eval #1');
+    assertSuccess(await evalSignal(ctx, 88, 51, 1_000_000), 'Eval #2 (order #1 was never executed)');
+    assertSuccess(await trade(ctx), 'Trade using the latest order');
+    assertError(await trade(ctx), /InvalidTradeNonce|0x1774|6004/i, 'Replay of the consumed order');
+    pass('Latest order executes once; replay is rejected.');
+  }
+
+  // 17 ---------------------------------------------------------------------
+  section('P1.4: donation / first-depositor attack is not profitable...');
+  {
+    const ctx = await setupTestContext();
+    // attacker gets funds and a position PDA
+    const fund = new web3.Transaction().add(spl.createMintToInstruction(ctx.quoteMint.publicKey, ctx.attackerQuoteAta.publicKey, ctx.strategist.publicKey, 20_000_000));
+    assertSuccess(sendTx(ctx.svm, fund, [ctx.strategist]), 'Fund attacker');
+    const [attackerPos] = web3.PublicKey.findProgramAddressSync([Buffer.from('depositor'), ctx.vaultPda.toBuffer(), ctx.attacker.publicKey.toBuffer()], PROGRAM_ID);
+
+    await depositFor(ctx, 1, ctx.attacker, attackerPos, ctx.attackerQuoteAta.publicKey);
+    const donate = new web3.Transaction().add(spl.createTransferInstruction(ctx.attackerQuoteAta.publicKey, ctx.quoteVaultPda, ctx.attacker.publicKey, 10_000_000));
+    assertSuccess(sendTx(ctx.svm, donate, [ctx.attacker]), 'Donation straight into the quote vault');
+
+    await depositFor(ctx, 20_000_000);
+    const victim: any = ctx.program.coder.accounts.decode('depositorPosition', Buffer.from((ctx.svm.getAccount(ctx.depositorPosPda.toBase58() as any) as any).data));
+    assert.ok(BigInt(victim.shares.toString()) >= 1_000_000n, `victim not rounded down to ~1 share (got ${victim.shares})`);
+
+    const victimBefore = tokenBal(ctx, ctx.depositorQuoteAta.publicKey);
+    assertSuccess(await withdrawFor(ctx, BigInt(victim.shares.toString())), 'Victim withdraws everything');
+    const victimGot = tokenBal(ctx, ctx.depositorQuoteAta.publicKey) - victimBefore;
+    assert.ok(victimGot >= 19_900_000n, `victim recovers ~their deposit (got ${victimGot})`);
+
+    const attackerBefore = tokenBal(ctx, ctx.attackerQuoteAta.publicKey);
+    assertSuccess(await withdrawFor(ctx, 1, ctx.attacker, attackerPos, ctx.attackerQuoteAta.publicKey), 'Attacker withdraws');
+    const attackerGot = tokenBal(ctx, ctx.attackerQuoteAta.publicKey) - attackerBefore;
+    assert.ok(attackerGot < 1_000n, `attacker cannot recover the 10,000,000 donation (got ${attackerGot})`);
+    pass(`Victim kept ${victimGot}/20,000,000; attacker recovered only ${attackerGot} of a 10,000,000 donation.`);
+  }
+
+  // 18 ---------------------------------------------------------------------
+  section('P1.7: the pool fee is applied to swaps...');
+  {
+    const ctx = await setupTestContext();
+    await depositFor(ctx, 1_000_000);
+    assertSuccess(await evalSignal(ctx, 85, 60, 1_000_000), 'Eval');
+    const pq = tokenBal(ctx, ctx.poolQuoteVaultPda);
+    const pb = tokenBal(ctx, ctx.poolBaseVaultPda);
+    assertSuccess(await trade(ctx), 'Buy');
+    const afterFee = (150_000n * 9_970n) / 10_000n;
+    const expected = (afterFee * pb) / (pq + afterFee);
+    assert.strictEqual(tokenBal(ctx, ctx.targetVaultPda).toString(), expected.toString());
+    pass(`30 bps fee applied: received ${expected} target tokens for 150,000 quote.`);
+  }
+
+  // 19 ---------------------------------------------------------------------
+  section('P1.7: zero amounts use InvalidAmount...');
+  {
+    const ctx = await setupTestContext();
+    const dep = await depositIx(ctx, 0);
+    assertError(sendTx(ctx.svm, new web3.Transaction().add(dep), [ctx.depositor]), /InvalidAmount|0x177b|6011/i, 'Zero deposit');
+    await depositFor(ctx, 1_000_000);
+    assertError(await withdrawFor(ctx, 0), /InvalidAmount|0x177b|6011/i, 'Zero withdraw');
+    pass('Zero deposit and zero withdraw revert with InvalidAmount.');
+  }
+
+  // 20 ---------------------------------------------------------------------
+  section('P1.6: if the pool cannot take the swap, only the quote share is paid and fewer shares are burned...');
+  {
+    const ctx = await setupTestContext();
+    await depositFor(ctx, 1_000_000);
+    assertSuccess(await evalSignal(ctx, 85, 70, 1_000_000), 'Eval');
+    assertSuccess(await trade(ctx), 'Buy');
+    // Make the pool unable to pay anything for target tokens: fee_bps = 10_000 (u16 at offset 8 + 4*32 = 136)
+    patchAccount(ctx.svm, ctx.demoPoolPda, (d) => Buffer.from(d.buffer, d.byteOffset + 136, 2).writeUInt16LE(10_000));
+    const quoteBal = tokenBal(ctx, ctx.quoteVaultPda);
+    const before = tokenBal(ctx, ctx.depositorQuoteAta.publicKey);
+    assertSuccess(await withdrawFor(ctx, 1_000_000), 'Withdraw all shares');
+    const got = tokenBal(ctx, ctx.depositorQuoteAta.publicKey) - before;
+    assert.ok(got > 0n && got <= quoteBal, `paid only from the quote vault (got ${got})`);
+    const pos: any = ctx.program.coder.accounts.decode('depositorPosition', Buffer.from((ctx.svm.getAccount(ctx.depositorPosPda.toBase58() as any) as any).data));
+    assert.ok(BigInt(pos.shares.toString()) > 0n, 'shares backing the unredeemed target tokens remain');
+    pass('Withdrawal did not revert; the target-token share stays in the vault and its shares remain redeemable.');
+  }
+
+  // 21 ---------------------------------------------------------------------
+  section('P1.7: deposits stay open while the vault is halted (withdrawals too)...');
+  {
+    const ctx = await setupTestContext();
+    await haltVault(ctx);
+    await depositFor(ctx, 1_000_000);
+    assertSuccess(await withdrawFor(ctx, 500_000), 'Withdraw while halted');
+    pass('A halt stops trading, not onboarding or exits.');
   }
 
   console.log('========================================================================');
-  console.log('  ALL 8 LITESVM TESTS PASSED CLEANLY (100% EXPLOIT REJECTION EVIDENCE)');
-  console.log('========================================================================\n');
+  console.log(`  ALL ${results.length} LITESVM TESTS PASSED CLEANLY`);
+  console.log('========================================================================');
 }
 
 runTestSuite().catch((err) => {
-  console.error('\n❌ Test Suite Failed:\n', err);
+  console.error('\n❌ TEST SUITE FAILED:\n', err);
   process.exit(1);
 });

@@ -57,6 +57,7 @@ export function getEvaluateSignalPrivateDiscriminatorBytes(): ReadonlyUint8Array
 export type EvaluateSignalPrivateInstruction<
   TProgram extends string = typeof BLIND_VAULT_PROGRAM_ADDRESS,
   TAccountStrategy extends string | AccountMeta<string> = string,
+  TAccountPendingOrder extends string | AccountMeta<string> = string,
   TAccountVault extends string | AccountMeta<string> = string,
   TAccountStrategist extends string | AccountMeta<string> = string,
   TAccountMagicProgram extends string | AccountMeta<string> =
@@ -71,6 +72,9 @@ export type EvaluateSignalPrivateInstruction<
       TAccountStrategy extends string
         ? WritableAccount<TAccountStrategy>
         : TAccountStrategy,
+      TAccountPendingOrder extends string
+        ? WritableAccount<TAccountPendingOrder>
+        : TAccountPendingOrder,
       TAccountVault extends string
         ? ReadonlyAccount<TAccountVault>
         : TAccountVault,
@@ -137,6 +141,8 @@ export function getEvaluateSignalPrivateInstructionDataCodec(): FixedSizeCodec<
 
 export type EvaluateSignalPrivateInput<
   TAccountStrategy extends InstructionAccountInput = InstructionAccountInput,
+  TAccountPendingOrder extends InstructionAccountInput =
+    InstructionAccountInput,
   TAccountVault extends InstructionAccountInput = InstructionAccountInput,
   TAccountStrategist extends InstructionSignerInput = InstructionSignerInput,
   TAccountMagicProgram extends InstructionAccountInput =
@@ -145,6 +151,7 @@ export type EvaluateSignalPrivateInput<
     InstructionAccountInput,
 > = {
   strategy: TAccountStrategy;
+  pendingOrder: TAccountPendingOrder;
   vault: TAccountVault;
   strategist: TAccountStrategist;
   magicProgram?: TAccountMagicProgram;
@@ -156,6 +163,7 @@ export type EvaluateSignalPrivateInput<
 
 export function getEvaluateSignalPrivateInstruction<
   TAccountStrategy extends InstructionAccountInput,
+  TAccountPendingOrder extends InstructionAccountInput,
   TAccountVault extends InstructionAccountInput,
   TAccountStrategist extends InstructionSignerInput,
   TAccountMagicProgram extends InstructionAccountInput,
@@ -164,6 +172,7 @@ export function getEvaluateSignalPrivateInstruction<
 >(
   input: EvaluateSignalPrivateInput<
     TAccountStrategy,
+    TAccountPendingOrder,
     TAccountVault,
     TAccountStrategist,
     TAccountMagicProgram,
@@ -177,6 +186,10 @@ export function getEvaluateSignalPrivateInstruction<
   ResolvedInstructionAccountMeta<
     TAccountStrategy,
     InstructionAccountInputAddress<TAccountStrategy>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountPendingOrder,
+    InstructionAccountInputAddress<TAccountPendingOrder>
   >,
   ResolvedInstructionAccountMeta<
     TAccountVault,
@@ -210,6 +223,11 @@ export function getEvaluateSignalPrivateInstruction<
   const originalAccounts = {
     strategy: {
       value: input.strategy ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    pendingOrder: {
+      value: input.pendingOrder ?? null,
       isSigner: false,
       isWritable: true,
     },
@@ -251,6 +269,7 @@ export function getEvaluateSignalPrivateInstruction<
   return Object.freeze({
     accounts: [
       getAccountMeta("strategy", accounts.strategy),
+      getAccountMeta("pendingOrder", accounts.pendingOrder),
       getAccountMeta("vault", accounts.vault),
       getAccountMeta("strategist", accounts.strategist),
       getAccountMeta("magicProgram", accounts.magicProgram),
@@ -265,6 +284,10 @@ export function getEvaluateSignalPrivateInstruction<
     ResolvedInstructionAccountMeta<
       TAccountStrategy,
       InstructionAccountInputAddress<TAccountStrategy>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPendingOrder,
+      InstructionAccountInputAddress<TAccountPendingOrder>
     >,
     ResolvedInstructionAccountMeta<
       TAccountVault,
@@ -292,10 +315,11 @@ export type ParsedEvaluateSignalPrivateInstruction<
   programAddress: Address<TProgram>;
   accounts: {
     strategy: TAccountMetas[0];
-    vault: TAccountMetas[1];
-    strategist: TAccountMetas[2];
-    magicProgram: TAccountMetas[3];
-    magicContext: TAccountMetas[4];
+    pendingOrder: TAccountMetas[1];
+    vault: TAccountMetas[2];
+    strategist: TAccountMetas[3];
+    magicProgram: TAccountMetas[4];
+    magicContext: TAccountMetas[5];
   };
   data: EvaluateSignalPrivateInstructionData;
 };
@@ -308,12 +332,12 @@ export function parseEvaluateSignalPrivateInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedEvaluateSignalPrivateInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 5) {
+  if (instruction.accounts.length < 6) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 5,
+        expectedAccountMetas: 6,
       },
     );
   }
@@ -327,6 +351,7 @@ export function parseEvaluateSignalPrivateInstruction<
     programAddress: instruction.programAddress,
     accounts: {
       strategy: getNextAccount(),
+      pendingOrder: getNextAccount(),
       vault: getNextAccount(),
       strategist: getNextAccount(),
       magicProgram: getNextAccount(),

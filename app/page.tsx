@@ -29,47 +29,21 @@ import {
 } from "../lib/supabase/realtime";
 import {
   DEPLOYED_PROGRAM_ID,
-  DEMO_VAULT_PDA,
-  DEMO_QUOTE_VAULT_PDA,
-  DEMO_TARGET_VAULT_PDA,
   DEMO_USDC_MINT,
   getSolanaConnection,
   ActionResult,
   dispatchDeposit,
   dispatchWithdraw,
 } from "../lib/solana/arena-actions";
+import { getDemoAddresses } from "../lib/solana/demo-addresses";
 import { getVaultStateDecoder } from "../lib/solana/generated/accounts/vaultState";
 import { getDepositorPositionDecoder } from "../lib/solana/generated/accounts/depositorPosition";
 import { PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { Shield, ArrowRight } from "lucide-react";
 
-const INITIAL_CHART_POINTS: ChartPoint[] = [
-  {
-    id: "pt-init-0",
-    timestamp: Date.now() - 3600000 * 3,
-    label: "Vault Genesis Deployment",
-    nav: 985.0,
-    drawdownPct: 0.0,
-    type: "INITIAL",
-  },
-  {
-    id: "pt-init-1",
-    timestamp: Date.now() - 3600000 * 2,
-    label: "AI Arbitrage +$10.00",
-    nav: 995.0,
-    drawdownPct: 0.0,
-    type: "INITIAL",
-  },
-  {
-    id: "pt-init-2",
-    timestamp: Date.now() - 3600000,
-    label: "Baseline NAV Verified",
-    nav: 1000.0,
-    drawdownPct: 0.0,
-    type: "INITIAL",
-  },
-];
+/** The chart starts empty and is seeded from the first real on-chain NAV read (it used to start with invented history). */
+const INITIAL_CHART_POINTS: ChartPoint[] = [];
 
 export default function ArenaPage() {
   const [mounted, setMounted] = useState(false);
@@ -78,8 +52,9 @@ export default function ArenaPage() {
   const [demoBalance, setDemoBalance] = useState<number>(DEFAULT_GUEST_USDC);
   const [faucetLoading, setFaucetLoading] = useState(false);
   const [isHalted, setIsHalted] = useState(false);
-  const [tvlUsdc, setTvlUsdc] = useState<number>(1000);
-  const [depositorShares, setDepositorShares] = useState<number>(1000000);
+  const [tvlUsdc, setTvlUsdc] = useState<number>(0);
+  const [depositorShares, setDepositorShares] = useState<number>(0);
+  const [totalShares, setTotalShares] = useState<number>(0);
   const [presenceCount, setPresenceCount] = useState<number>(1);
   const [events, setEvents] = useState<ArenaEvent[]>([]);
 
@@ -99,15 +74,15 @@ export default function ArenaPage() {
 
   // Real-time Action Feedback (persists across views)
   const [actionFeedback, setActionFeedback] = useState<ActionResult | null>(null);
-  const [quoteBalance, setQuoteBalance] = useState<number>(1000);
+  const [quoteBalance, setQuoteBalance] = useState<number>(0);
   const [targetBalance, setTargetBalance] = useState<number>(0);
 
   const hydrateOnChainState = async (actor: string) => {
     try {
       const conn = getSolanaConnection();
-      const vaultPda = new PublicKey(DEMO_VAULT_PDA);
-      const quoteVaultPda = new PublicKey(DEMO_QUOTE_VAULT_PDA);
-      const targetVaultPda = new PublicKey(DEMO_TARGET_VAULT_PDA);
+      const vaultPda = new PublicKey(getDemoAddresses().vault);
+      const quoteVaultPda = new PublicKey(getDemoAddresses().quoteVault);
+      const targetVaultPda = new PublicKey(getDemoAddresses().targetVault);
       const programId = new PublicKey(DEPLOYED_PROGRAM_ID);
       const usdcMint = new PublicKey(DEMO_USDC_MINT);
 
@@ -116,27 +91,40 @@ export default function ArenaPage() {
       if (vaultAcc) {
         const decodedVault = getVaultStateDecoder().decode(vaultAcc.data);
         setIsHalted(decodedVault.isHalted);
+        setTotalShares(Number(decodedVault.totalShares) / 1_000_000);
       }
 
       // 2. Quote Vault & Target Vault Balances
-      let qBal = 1000;
-      let tBal = 0;
-      try {
-        const qRes = await conn.getTokenAccountBalance(quoteVaultPda);
-        qBal = qRes.value.uiAmount || 0;
-      } catch {}
+      // Balances are read once each; if the RPC fails we keep what the UI already shows (no invented values).
+      const readBalance = async (pk: PublicKey): Promise<number | null> => {
+        try {
+          const res = await conn.getTokenAccountBalance(pk);
+          return Number(res.value.amount) / 1_000_000;
+        } catch {
+          return null;
+        }
+      };
+      const addrs = getDemoAddresses();
+      const [qBal, tBal, poolQ, poolB] = await Promise.all([
+        readBalance(quoteVaultPda),
+        readBalance(targetVaultPda),
+        readBalance(new PublicKey(addrs.poolQuoteVault)),
+        readBalance(new PublicKey(addrs.poolBaseVault)),
+      ]);
 
-      try {
-        const tRes = await conn.getTokenAccountBalance(targetVaultPda);
-        tBal = tRes.value.uiAmount || 0;
-      } catch {}
+      if (qBal !== null) setQuoteBalance(qBal);
+      if (tBal !== null) setTargetBalance(tBal);
 
-      setQuoteBalance(qBal);
-      setTargetBalance(tBal);
-
-      const totalNav = parseFloat((qBal + tBal).toFixed(2));
-      if (totalNav > 0) {
+      if (qBal !== null && tBal !== null && poolQ !== null && poolB !== null) {
+        // Same formula as the program's compute_nav: quote + target valued at the demo pool's spot price
+        const targetValue = poolB > 0 ? (tBal * poolQ) / poolB : 0;
+        const totalNav = parseFloat((qBal + targetValue).toFixed(2));
         setTvlUsdc(totalNav);
+        setChartPoints((prev) =>
+          prev.length > 0
+            ? prev
+            : [{ id: `pt-onchain-${Date.now()}`, timestamp: Date.now(), label: "On-chain NAV (first read)", nav: totalNav, drawdownPct: 0, type: "INITIAL" }]
+        );
       }
 
       // 3. Depositor Position
@@ -149,7 +137,7 @@ export default function ArenaPage() {
           const posAcc = await conn.getAccountInfo(depositorPosPda);
           if (posAcc) {
             const decodedPos = getDepositorPositionDecoder().decode(posAcc.data);
-            const userShares = Number(decodedPos.shares) / 1000;
+            const userShares = Number(decodedPos.shares) / 1_000_000;
             setDepositorShares(userShares);
           } else {
             setDepositorShares(0);
@@ -228,17 +216,19 @@ export default function ArenaPage() {
     // Real-time telemetry subscription
     const unsubscribeEvents = subscribeToArenaEvents((newEvent) => {
       setEvents((prev) => {
-        if (
-          prev.some(
-            (e) =>
-              e.id === newEvent.id ||
-              (e.timestamp === newEvent.timestamp &&
-                e.eventType === newEvent.eventType &&
-                e.actor === newEvent.actor)
-          )
-        ) {
-          return prev;
+        // One row per on-chain transaction: the relayer's verified row replaces this browser's local echo
+        if (newEvent.txSignature) {
+          const existing = prev.findIndex((e) => e.txSignature === newEvent.txSignature);
+          if (existing >= 0) {
+            if (newEvent.verified && !prev[existing].verified) {
+              const next = [...prev];
+              next[existing] = newEvent;
+              return next;
+            }
+            return prev;
+          }
         }
+        if (prev.some((e) => e.id === newEvent.id)) return prev;
         return [newEvent, ...prev.slice(0, 49)];
       });
     });
@@ -263,8 +253,7 @@ export default function ArenaPage() {
     setGuestPubkey(fresh.publicKeyBase58);
     setDemoBalance(DEFAULT_GUEST_USDC);
     setIsHalted(false);
-    setTvlUsdc(1000);
-    setDepositorShares(1000000);
+    setDepositorShares(0);
     setActionFeedback(null);
     setEvents([]);
     setJudgeChecklist({
@@ -347,7 +336,7 @@ export default function ArenaPage() {
   };
 
   const handleWithdraw = async (amount: number) => {
-    const userSharesCount = depositorShares / 1000;
+    const userSharesCount = depositorShares;
     if (amount > userSharesCount) {
       alert("Withdraw amount exceeds your owned vault shares.");
       return;
@@ -393,19 +382,17 @@ export default function ArenaPage() {
     ]);
   };
 
+  // The shock is a simulation: it never changes the vault, so it must not change the NAV shown here either.
+  // It only drops a labelled marker on the chart at the current on-chain NAV.
   const handleMarketShock = (shockPct: number) => {
-    const delta = (tvlUsdc * shockPct) / 100;
-    const newNav = parseFloat(Math.max(0, tvlUsdc + delta).toFixed(2));
-    setTvlUsdc(newNav);
-
     setChartPoints((prev) => [
       ...prev,
       {
         id: `pt-shock-${Date.now()}`,
         timestamp: Date.now(),
-        label: `Shock ${shockPct.toFixed(1)}%`,
-        nav: newNav,
-        drawdownPct: shockPct,
+        label: `Simulated shock ${shockPct.toFixed(1)}% (not applied on-chain)`,
+        nav: tvlUsdc,
+        drawdownPct: 0,
         type: "SHOCK",
       },
     ]);
@@ -473,7 +460,7 @@ export default function ArenaPage() {
             index="#1"
             section="Overview"
             title="A hedge fund you can verify, not see."
-            description="Private AI strategy runs inside Intel TDX. Public risk guardrails are enforced on Solana L1."
+            description="The strategy thresholds and the order decision are held in an Intel TDX enclave. The risk guardrails are enforced on Solana L1."
             plate="vault"
             plateCaption={["Plate I", "The sealed strategy"]}
             actions={
@@ -528,7 +515,7 @@ export default function ArenaPage() {
             index="#3"
             section="AI trade"
             title="Let the model trade inside the limits."
-            description="A news catalyst is scored inside Intel TDX. The order is then clamped by the 20% cap on Solana L1."
+            description="A news catalyst is scored off-chain (Firecrawl + Gemini/Groq in a serverless route). Its SHA-256 hash and the order decision are then committed inside Intel TDX, and the order is clamped by the 20% cap on Solana L1."
             plate="trade"
           />
         )}
@@ -548,7 +535,7 @@ export default function ArenaPage() {
 
         {currentView !== "ledger" && (
           <div className="mt-10">
-            <KpiStrip tvlUsdc={tvlUsdc} depositorShares={depositorShares} isHalted={isHalted} />
+            <KpiStrip tvlUsdc={tvlUsdc} depositorShares={depositorShares} totalShares={totalShares} isHalted={isHalted} />
           </div>
         )}
 
@@ -561,6 +548,7 @@ export default function ArenaPage() {
             quoteBalance={quoteBalance}
             targetBalance={targetBalance}
             depositorShares={depositorShares}
+            totalShares={totalShares}
             demoBalance={demoBalance}
             chartData={chartPoints}
             actionFeedback={actionFeedback}
@@ -578,7 +566,6 @@ export default function ArenaPage() {
             isHalted={isHalted}
             tvlUsdc={tvlUsdc}
             actionFeedback={actionFeedback}
-            onVaultHaltChange={setIsHalted}
             onDepositorExitSuccess={handleDepositorExitSuccess}
             onActionResult={handleActionResult}
             onCustomSwapSuccess={handleCustomSwapSuccess}

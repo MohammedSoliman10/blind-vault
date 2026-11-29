@@ -7,10 +7,12 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "ts-node --transpile-only tests/blind_vault.spec.ts",
+    "test": "ts-node -O '{\"module\":\"commonjs\",\"moduleResolution\":\"node\"}' --transpile-only tests/blind_vault.spec.ts",
     "test:api": "ts-node -O '{\"module\":\"commonjs\",\"moduleResolution\":\"node\"}' --transpile-only tests/api.spec.ts",
     "generate:client": "ts-node --transpile-only scripts/generate-client.ts",
-    "gate:tee": "ts-node --transpile-only scripts/gate-tee-connectivity.ts"
+    "gate:tee": "ts-node --transpile-only scripts/gate-tee-connectivity.ts",
+    "bootstrap:devnet": "ts-node -O '{\"module\":\"commonjs\",\"moduleResolution\":\"node\"}' --transpile-only scripts/bootstrap-devnet.ts",
+    "purge:event": "ts-node -O '{\"module\":\"commonjs\",\"moduleResolution\":\"node\"}' --transpile-only scripts/purge-probe-event.ts"
   },
   "overrides": {
     "rpc-websockets": {

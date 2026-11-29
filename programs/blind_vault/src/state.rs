@@ -80,3 +80,19 @@ pub struct SealedStrategy {
 impl SealedStrategy {
     pub const LEN: usize = 8 + 32 + 1 + 1 + 2 + 32 + 1 + 8 + 8 + 1 + 1;
 }
+
+/// Public order slot for a vault. The SealedStrategy (secret thresholds) stays private inside the
+/// enclave; only this small order record is committed to Solana L1, where the firewall reads it.
+#[account]
+pub struct PendingOrder {
+    pub vault: Pubkey,
+    pub nonce: u64,
+    pub side: u8, // 0 = hold/none, 1 = buy, 2 = sell
+    pub amount: u64,
+    pub signal_hash: [u8; 32],
+    pub bump: u8,
+}
+
+impl PendingOrder {
+    pub const LEN: usize = 8 + 32 + 8 + 1 + 8 + 32 + 1;
+}

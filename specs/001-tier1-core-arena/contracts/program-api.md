@@ -1,3 +1,5 @@
+> **Historical planning artifact.** Written before implementation. It no longer matches the code in several places (the program now has 14 instructions plus the undelegation callback, `execute_bounded_trade` takes no amount argument, the relayer returns `tradeStatus` / `tradeSignature` / `evaluationSignature`, and the model is `gemini-flash-lite-latest`). The README and FIXES.md describe the current behavior.
+
 # On-Chain Program Contract: `blind_vault`
 
 **Program ID**: To be generated during build / deployment (e.g., `BLiNDvAuLt1111111111111111111111111111111111`)  

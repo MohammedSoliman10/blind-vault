@@ -7,9 +7,14 @@ import * as path from "path";
 async function main() {
   console.log("Generating typed TypeScript client targeting @solana/kit via Codama...");
 
-  const idlPath = path.resolve(process.cwd(), "target/idl/blind_vault.json");
-  if (!fs.existsSync(idlPath)) {
-    throw new Error(`IDL file not found at ${idlPath}. Run 'anchor build' first.`);
+  // Prefer the committed IDL; fall back to a fresh `anchor build` output.
+  const candidates = [
+    path.resolve(process.cwd(), "lib/solana/idl/blind_vault.json"),
+    path.resolve(process.cwd(), "target/idl/blind_vault.json"),
+  ];
+  const idlPath = candidates.find((candidate) => fs.existsSync(candidate));
+  if (!idlPath) {
+    throw new Error(`IDL file not found (looked in ${candidates.join(", ")}). Run 'anchor build' first.`);
   }
 
   const outputDir = path.resolve(process.cwd(), "lib/solana/generated");

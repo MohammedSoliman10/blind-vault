@@ -35,14 +35,12 @@ import {
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
-  getAddressFromResolvedInstructionAccount,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
   type InstructionSignerInput,
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findWithdrawDepositorPositionPda } from "../pdas";
 import { BLIND_VAULT_PROGRAM_ADDRESS } from "../programs";
 
 export const WITHDRAW_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array([
@@ -58,6 +56,10 @@ export type WithdrawInstruction<
   TAccountVault extends string | AccountMeta<string> = string,
   TAccountDepositorPosition extends string | AccountMeta<string> = string,
   TAccountQuoteVault extends string | AccountMeta<string> = string,
+  TAccountTargetVault extends string | AccountMeta<string> = string,
+  TAccountDemoPool extends string | AccountMeta<string> = string,
+  TAccountPoolQuoteVault extends string | AccountMeta<string> = string,
+  TAccountPoolBaseVault extends string | AccountMeta<string> = string,
   TAccountDepositorTokenAccount extends string | AccountMeta<string> = string,
   TAccountOwner extends string | AccountMeta<string> = string,
   TAccountTokenProgram extends string | AccountMeta<string> =
@@ -76,6 +78,18 @@ export type WithdrawInstruction<
       TAccountQuoteVault extends string
         ? WritableAccount<TAccountQuoteVault>
         : TAccountQuoteVault,
+      TAccountTargetVault extends string
+        ? WritableAccount<TAccountTargetVault>
+        : TAccountTargetVault,
+      TAccountDemoPool extends string
+        ? ReadonlyAccount<TAccountDemoPool>
+        : TAccountDemoPool,
+      TAccountPoolQuoteVault extends string
+        ? WritableAccount<TAccountPoolQuoteVault>
+        : TAccountPoolQuoteVault,
+      TAccountPoolBaseVault extends string
+        ? WritableAccount<TAccountPoolBaseVault>
+        : TAccountPoolBaseVault,
       TAccountDepositorTokenAccount extends string
         ? WritableAccount<TAccountDepositorTokenAccount>
         : TAccountDepositorTokenAccount,
@@ -124,187 +138,17 @@ export function getWithdrawInstructionDataCodec(): FixedSizeCodec<
   );
 }
 
-export type WithdrawAsyncInput<
-  TAccountVault extends InstructionAccountInput = InstructionAccountInput,
-  TAccountDepositorPosition extends InstructionAccountInput =
-    InstructionAccountInput,
-  TAccountQuoteVault extends InstructionAccountInput = InstructionAccountInput,
-  TAccountDepositorTokenAccount extends InstructionAccountInput =
-    InstructionAccountInput,
-  TAccountOwner extends InstructionSignerInput = InstructionSignerInput,
-  TAccountTokenProgram extends InstructionAccountInput =
-    InstructionAccountInput,
-> = {
-  vault: TAccountVault;
-  depositorPosition?: TAccountDepositorPosition;
-  quoteVault: TAccountQuoteVault;
-  depositorTokenAccount: TAccountDepositorTokenAccount;
-  owner: TAccountOwner;
-  tokenProgram?: TAccountTokenProgram;
-  sharesToBurn: WithdrawInstructionDataArgs["sharesToBurn"];
-};
-
-export async function getWithdrawInstructionAsync<
-  TAccountVault extends InstructionAccountInput,
-  TAccountDepositorPosition extends InstructionAccountInput,
-  TAccountQuoteVault extends InstructionAccountInput,
-  TAccountDepositorTokenAccount extends InstructionAccountInput,
-  TAccountOwner extends InstructionSignerInput,
-  TAccountTokenProgram extends InstructionAccountInput,
-  TProgramAddress extends Address = typeof BLIND_VAULT_PROGRAM_ADDRESS,
->(
-  input: WithdrawAsyncInput<
-    TAccountVault,
-    TAccountDepositorPosition,
-    TAccountQuoteVault,
-    TAccountDepositorTokenAccount,
-    TAccountOwner,
-    TAccountTokenProgram
-  >,
-  config?: {
-    programAddress?: TProgramAddress | { readonly address: TProgramAddress };
-  },
-): Promise<
-  WithdrawInstruction<
-    TProgramAddress,
-    ResolvedInstructionAccountMeta<
-      TAccountVault,
-      InstructionAccountInputAddress<TAccountVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountDepositorPosition,
-      InstructionAccountInputAddress<TAccountDepositorPosition>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountQuoteVault,
-      InstructionAccountInputAddress<TAccountQuoteVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountDepositorTokenAccount,
-      InstructionAccountInputAddress<TAccountDepositorTokenAccount>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountOwner,
-      InstructionAccountInputAddress<TAccountOwner>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountTokenProgram,
-      InstructionAccountInputAddress<TAccountTokenProgram>
-    >
-  >
-> {
-  // Program address.
-  const programAddressInput =
-    config?.programAddress ?? BLIND_VAULT_PROGRAM_ADDRESS;
-  const programAddress =
-    typeof programAddressInput === "string"
-      ? programAddressInput
-      : programAddressInput.address;
-
-  // Account meta helper.
-  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
-
-  // Original accounts.
-  const originalAccounts = {
-    vault: { value: input.vault ?? null, isSigner: false, isWritable: true },
-    depositorPosition: {
-      value: input.depositorPosition ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    quoteVault: {
-      value: input.quoteVault ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    depositorTokenAccount: {
-      value: input.depositorTokenAccount ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    owner: { value: input.owner ?? null, isSigner: true, isWritable: false },
-    tokenProgram: {
-      value: input.tokenProgram ?? null,
-      isSigner: false,
-      isWritable: false,
-    },
-  };
-  const accounts = originalAccounts as Record<
-    keyof typeof originalAccounts,
-    ResolvedInstructionAccount
-  >;
-
-  // Original args.
-  const args = { ...input };
-
-  // Resolve default values.
-  if (!accounts.depositorPosition.value) {
-    accounts.depositorPosition.value = await findWithdrawDepositorPositionPda(
-      {
-        vault: getAddressFromResolvedInstructionAccount(
-          "vault",
-          accounts.vault.value,
-        ),
-        owner: getAddressFromResolvedInstructionAccount(
-          "owner",
-          accounts.owner.value,
-        ),
-      },
-      { programAddress },
-    );
-  }
-  if (!accounts.tokenProgram.value) {
-    accounts.tokenProgram.value =
-      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
-  }
-
-  return Object.freeze({
-    accounts: [
-      getAccountMeta("vault", accounts.vault),
-      getAccountMeta("depositorPosition", accounts.depositorPosition),
-      getAccountMeta("quoteVault", accounts.quoteVault),
-      getAccountMeta("depositorTokenAccount", accounts.depositorTokenAccount),
-      getAccountMeta("owner", accounts.owner),
-      getAccountMeta("tokenProgram", accounts.tokenProgram),
-    ],
-    data: getWithdrawInstructionDataEncoder().encode(
-      args as WithdrawInstructionDataArgs,
-    ),
-    programAddress,
-  } as WithdrawInstruction<
-    TProgramAddress,
-    ResolvedInstructionAccountMeta<
-      TAccountVault,
-      InstructionAccountInputAddress<TAccountVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountDepositorPosition,
-      InstructionAccountInputAddress<TAccountDepositorPosition>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountQuoteVault,
-      InstructionAccountInputAddress<TAccountQuoteVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountDepositorTokenAccount,
-      InstructionAccountInputAddress<TAccountDepositorTokenAccount>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountOwner,
-      InstructionAccountInputAddress<TAccountOwner>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountTokenProgram,
-      InstructionAccountInputAddress<TAccountTokenProgram>
-    >
-  >);
-}
-
 export type WithdrawInput<
   TAccountVault extends InstructionAccountInput = InstructionAccountInput,
   TAccountDepositorPosition extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountQuoteVault extends InstructionAccountInput = InstructionAccountInput,
+  TAccountTargetVault extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDemoPool extends InstructionAccountInput = InstructionAccountInput,
+  TAccountPoolQuoteVault extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountPoolBaseVault extends InstructionAccountInput =
+    InstructionAccountInput,
   TAccountDepositorTokenAccount extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountOwner extends InstructionSignerInput = InstructionSignerInput,
@@ -314,6 +158,10 @@ export type WithdrawInput<
   vault: TAccountVault;
   depositorPosition: TAccountDepositorPosition;
   quoteVault: TAccountQuoteVault;
+  targetVault: TAccountTargetVault;
+  demoPool: TAccountDemoPool;
+  poolQuoteVault: TAccountPoolQuoteVault;
+  poolBaseVault: TAccountPoolBaseVault;
   depositorTokenAccount: TAccountDepositorTokenAccount;
   owner: TAccountOwner;
   tokenProgram?: TAccountTokenProgram;
@@ -324,6 +172,10 @@ export function getWithdrawInstruction<
   TAccountVault extends InstructionAccountInput,
   TAccountDepositorPosition extends InstructionAccountInput,
   TAccountQuoteVault extends InstructionAccountInput,
+  TAccountTargetVault extends InstructionAccountInput,
+  TAccountDemoPool extends InstructionAccountInput,
+  TAccountPoolQuoteVault extends InstructionAccountInput,
+  TAccountPoolBaseVault extends InstructionAccountInput,
   TAccountDepositorTokenAccount extends InstructionAccountInput,
   TAccountOwner extends InstructionSignerInput,
   TAccountTokenProgram extends InstructionAccountInput,
@@ -333,6 +185,10 @@ export function getWithdrawInstruction<
     TAccountVault,
     TAccountDepositorPosition,
     TAccountQuoteVault,
+    TAccountTargetVault,
+    TAccountDemoPool,
+    TAccountPoolQuoteVault,
+    TAccountPoolBaseVault,
     TAccountDepositorTokenAccount,
     TAccountOwner,
     TAccountTokenProgram
@@ -353,6 +209,22 @@ export function getWithdrawInstruction<
   ResolvedInstructionAccountMeta<
     TAccountQuoteVault,
     InstructionAccountInputAddress<TAccountQuoteVault>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountTargetVault,
+    InstructionAccountInputAddress<TAccountTargetVault>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountDemoPool,
+    InstructionAccountInputAddress<TAccountDemoPool>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountPoolQuoteVault,
+    InstructionAccountInputAddress<TAccountPoolQuoteVault>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountPoolBaseVault,
+    InstructionAccountInputAddress<TAccountPoolBaseVault>
   >,
   ResolvedInstructionAccountMeta<
     TAccountDepositorTokenAccount,
@@ -391,6 +263,26 @@ export function getWithdrawInstruction<
       isSigner: false,
       isWritable: true,
     },
+    targetVault: {
+      value: input.targetVault ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    demoPool: {
+      value: input.demoPool ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    poolQuoteVault: {
+      value: input.poolQuoteVault ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    poolBaseVault: {
+      value: input.poolBaseVault ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
     depositorTokenAccount: {
       value: input.depositorTokenAccount ?? null,
       isSigner: false,
@@ -422,6 +314,10 @@ export function getWithdrawInstruction<
       getAccountMeta("vault", accounts.vault),
       getAccountMeta("depositorPosition", accounts.depositorPosition),
       getAccountMeta("quoteVault", accounts.quoteVault),
+      getAccountMeta("targetVault", accounts.targetVault),
+      getAccountMeta("demoPool", accounts.demoPool),
+      getAccountMeta("poolQuoteVault", accounts.poolQuoteVault),
+      getAccountMeta("poolBaseVault", accounts.poolBaseVault),
       getAccountMeta("depositorTokenAccount", accounts.depositorTokenAccount),
       getAccountMeta("owner", accounts.owner),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
@@ -443,6 +339,22 @@ export function getWithdrawInstruction<
     ResolvedInstructionAccountMeta<
       TAccountQuoteVault,
       InstructionAccountInputAddress<TAccountQuoteVault>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountTargetVault,
+      InstructionAccountInputAddress<TAccountTargetVault>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDemoPool,
+      InstructionAccountInputAddress<TAccountDemoPool>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPoolQuoteVault,
+      InstructionAccountInputAddress<TAccountPoolQuoteVault>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPoolBaseVault,
+      InstructionAccountInputAddress<TAccountPoolBaseVault>
     >,
     ResolvedInstructionAccountMeta<
       TAccountDepositorTokenAccount,
@@ -468,9 +380,13 @@ export type ParsedWithdrawInstruction<
     vault: TAccountMetas[0];
     depositorPosition: TAccountMetas[1];
     quoteVault: TAccountMetas[2];
-    depositorTokenAccount: TAccountMetas[3];
-    owner: TAccountMetas[4];
-    tokenProgram: TAccountMetas[5];
+    targetVault: TAccountMetas[3];
+    demoPool: TAccountMetas[4];
+    poolQuoteVault: TAccountMetas[5];
+    poolBaseVault: TAccountMetas[6];
+    depositorTokenAccount: TAccountMetas[7];
+    owner: TAccountMetas[8];
+    tokenProgram: TAccountMetas[9];
   };
   data: WithdrawInstructionData;
 };
@@ -483,12 +399,12 @@ export function parseWithdrawInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedWithdrawInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 6) {
+  if (instruction.accounts.length < 10) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 6,
+        expectedAccountMetas: 10,
       },
     );
   }
@@ -504,6 +420,10 @@ export function parseWithdrawInstruction<
       vault: getNextAccount(),
       depositorPosition: getNextAccount(),
       quoteVault: getNextAccount(),
+      targetVault: getNextAccount(),
+      demoPool: getNextAccount(),
+      poolQuoteVault: getNextAccount(),
+      poolBaseVault: getNextAccount(),
       depositorTokenAccount: getNextAccount(),
       owner: getNextAccount(),
       tokenProgram: getNextAccount(),

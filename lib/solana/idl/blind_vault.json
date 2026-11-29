@@ -8,6 +8,74 @@
   },
   "instructions": [
     {
+      "name": "initialize_vault",
+      "docs": [
+        "1. Initialize master vault state and associated token vaults on Solana L1"
+      ],
+      "discriminator": [
+        48,
+        191,
+        163,
+        44,
+        71,
+        129,
+        63,
+        164
+      ],
+      "accounts": [
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "quote_mint"
+        },
+        {
+          "name": "approved_target_mint"
+        },
+        {
+          "name": "quote_vault",
+          "writable": true
+        },
+        {
+          "name": "target_vault",
+          "writable": true
+        },
+        {
+          "name": "strategy",
+          "writable": true
+        },
+        {
+          "name": "strategist",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program"
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "rent"
+        }
+      ],
+      "args": [
+        {
+          "name": "vault_id",
+          "type": "u64"
+        },
+        {
+          "name": "max_position_bps",
+          "type": "u16"
+        },
+        {
+          "name": "daily_loss_limit_bps",
+          "type": "u16"
+        }
+      ]
+    },
+    {
       "name": "delegate_strategy",
       "docs": [
         "2. Delegate the SealedStrategy PDA from Solana L1 into MagicBlock Intel TDX PER"
@@ -31,266 +99,86 @@
         },
         {
           "name": "buffer_strategy",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  98,
-                  117,
-                  102,
-                  102,
-                  101,
-                  114
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "strategy"
-              }
-            ],
-            "program": {
-              "kind": "const",
-              "value": [
-                86,
-                98,
-                133,
-                133,
-                43,
-                46,
-                154,
-                100,
-                57,
-                139,
-                209,
-                95,
-                204,
-                118,
-                128,
-                135,
-                140,
-                173,
-                113,
-                188,
-                45,
-                212,
-                66,
-                66,
-                217,
-                136,
-                93,
-                73,
-                93,
-                49,
-                115,
-                157
-              ]
-            }
-          }
+          "writable": true
         },
         {
           "name": "delegation_record_strategy",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  100,
-                  101,
-                  108,
-                  101,
-                  103,
-                  97,
-                  116,
-                  105,
-                  111,
-                  110
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "strategy"
-              }
-            ],
-            "program": {
-              "kind": "account",
-              "path": "delegation_program"
-            }
-          }
+          "writable": true
         },
         {
           "name": "delegation_metadata_strategy",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  100,
-                  101,
-                  108,
-                  101,
-                  103,
-                  97,
-                  116,
-                  105,
-                  111,
-                  110,
-                  45,
-                  109,
-                  101,
-                  116,
-                  97,
-                  100,
-                  97,
-                  116,
-                  97
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "strategy"
-              }
-            ],
-            "program": {
-              "kind": "account",
-              "path": "delegation_program"
-            }
-          }
+          "writable": true
         },
         {
           "name": "strategy",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  115,
-                  116,
-                  114,
-                  97,
-                  116,
-                  101,
-                  103,
-                  121
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "vault"
-              }
-            ]
-          }
+          "writable": true
         },
         {
           "name": "strategist",
           "writable": true,
-          "signer": true,
-          "relations": [
-            "vault"
-          ]
+          "signer": true
         },
         {
-          "name": "owner_program",
-          "address": "6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N"
+          "name": "owner_program"
         },
         {
-          "name": "delegation_program",
-          "address": "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh"
+          "name": "delegation_program"
         },
         {
-          "name": "system_program",
-          "address": "11111111111111111111111111111111"
+          "name": "system_program"
         }
       ],
       "args": []
     },
     {
-      "name": "deposit",
+      "name": "init_and_seal_strategy",
       "docs": [
-        "5. Deposit quote tokens and receive sovereign pro-rata vault shares (Solana L1)"
+        "3. Initialize and seal strategy inside the hardware Intel TDX enclave (PER)"
       ],
       "discriminator": [
-        242,
-        35,
-        198,
-        137,
-        82,
-        225,
-        242,
-        182
+        34,
+        21,
+        16,
+        239,
+        136,
+        4,
+        244,
+        52
       ],
       "accounts": [
         {
-          "name": "vault",
+          "name": "strategy",
           "writable": true
         },
         {
-          "name": "depositor_position",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  100,
-                  101,
-                  112,
-                  111,
-                  115,
-                  105,
-                  116,
-                  111,
-                  114
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "vault"
-              },
-              {
-                "kind": "account",
-                "path": "depositor"
-              }
-            ]
-          }
+          "name": "vault"
         },
         {
-          "name": "quote_vault",
-          "writable": true
-        },
-        {
-          "name": "depositor_token_account",
-          "writable": true
-        },
-        {
-          "name": "depositor",
-          "writable": true,
+          "name": "strategist",
           "signer": true
-        },
-        {
-          "name": "token_program",
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-        },
-        {
-          "name": "system_program",
-          "address": "11111111111111111111111111111111"
         }
       ],
       "args": [
         {
-          "name": "amount",
-          "type": "u64"
+          "name": "buy_trigger_score",
+          "type": "u8"
+        },
+        {
+          "name": "sell_trigger_score",
+          "type": "u8"
+        },
+        {
+          "name": "target_allocation_bps",
+          "type": "u16"
         }
       ]
     },
     {
       "name": "evaluate_signal_private",
       "docs": [
-        "4. Evaluate market signal privately inside Intel TDX enclave and commit order to L1"
+        "4. Evaluate market signal privately inside the Intel TDX enclave (PER).",
+        "The secret thresholds in SealedStrategy are only read here; the resulting order is written to the",
+        "public PendingOrder slot, which `publish_order` then commits to Solana L1."
       ],
       "discriminator": [
         244,
@@ -308,17 +196,15 @@
           "writable": true
         },
         {
-          "name": "vault",
-          "relations": [
-            "strategy"
-          ]
+          "name": "pending_order",
+          "writable": true
+        },
+        {
+          "name": "vault"
         },
         {
           "name": "strategist",
-          "signer": true,
-          "relations": [
-            "vault"
-          ]
+          "signer": true
         },
         {
           "name": "magic_program",
@@ -351,9 +237,74 @@
       ]
     },
     {
+      "name": "deposit",
+      "docs": [
+        "5. Deposit quote tokens and receive sovereign pro-rata vault shares (Solana L1)"
+      ],
+      "discriminator": [
+        242,
+        35,
+        198,
+        137,
+        82,
+        225,
+        242,
+        182
+      ],
+      "accounts": [
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "depositor_position",
+          "writable": true
+        },
+        {
+          "name": "quote_vault",
+          "writable": true
+        },
+        {
+          "name": "target_vault"
+        },
+        {
+          "name": "demo_pool"
+        },
+        {
+          "name": "pool_quote_vault"
+        },
+        {
+          "name": "pool_base_vault"
+        },
+        {
+          "name": "depositor_token_account",
+          "writable": true
+        },
+        {
+          "name": "depositor",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "system_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "execute_bounded_trade",
       "docs": [
-        "6. Execute bounded trade through Solana L1 Risk Firewall"
+        "6. Execute the enclave-committed order through the Solana L1 Risk Firewall.",
+        "Side and size come from the committed PendingOrder (never from the caller): Buy swaps quote -> target,",
+        "Sell swaps target -> quote, Hold reverts. `order.amount` is a notional in quote units for both sides."
       ],
       "discriminator": [
         114,
@@ -371,29 +322,10 @@
           "writable": true
         },
         {
-          "name": "strategy",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  115,
-                  116,
-                  114,
-                  97,
-                  116,
-                  101,
-                  103,
-                  121
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "vault"
-              }
-            ]
-          }
+          "name": "pending_order",
+          "docs": [
+            "from the enclave); validated and deserialized manually in `load_pending_order`."
+          ]
         },
         {
           "name": "quote_vault",
@@ -417,71 +349,120 @@
         },
         {
           "name": "strategist",
-          "signer": true,
-          "relations": [
-            "vault"
-          ]
+          "signer": true
         },
         {
-          "name": "token_program",
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+          "name": "token_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "withdraw",
+      "docs": [
+        "7. Depositor withdrawal escape hatch: permanently open, even during halts (Solana L1).",
+        "Shares are valued at the dual-asset NAV. The quote share is paid directly; the target-token share is",
+        "swapped to quote through the demo pool first. If the pool cannot take the swap, only the quote share is",
+        "paid and only the matching fraction of shares is burned, so the rest stays redeemable."
+      ],
+      "discriminator": [
+        183,
+        18,
+        70,
+        156,
+        148,
+        109,
+        161,
+        34
+      ],
+      "accounts": [
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "depositor_position",
+          "writable": true
+        },
+        {
+          "name": "quote_vault",
+          "writable": true
+        },
+        {
+          "name": "target_vault",
+          "writable": true
+        },
+        {
+          "name": "demo_pool"
+        },
+        {
+          "name": "pool_quote_vault",
+          "writable": true
+        },
+        {
+          "name": "pool_base_vault",
+          "writable": true
+        },
+        {
+          "name": "depositor_token_account",
+          "writable": true
+        },
+        {
+          "name": "owner",
+          "signer": true
+        },
+        {
+          "name": "token_program"
         }
       ],
       "args": [
         {
-          "name": "amount",
+          "name": "shares_to_burn",
           "type": "u64"
         }
       ]
     },
     {
-      "name": "init_and_seal_strategy",
+      "name": "undelegate_strategy",
       "docs": [
-        "3. Initialize and seal strategy inside the hardware Intel TDX enclave (PER)"
+        "8. Commit the final strategy state and undelegate it from the PER back to Solana L1.",
+        "Runs inside the PER. The `#[ephemeral]` attribute on this program provides the",
+        "`process_undelegation` callback the delegation program needs to hand the account back."
       ],
       "discriminator": [
-        34,
-        21,
-        16,
-        239,
-        136,
-        4,
-        244,
-        52
+        70,
+        9,
+        61,
+        190,
+        254,
+        144,
+        227,
+        189
       ],
       "accounts": [
+        {
+          "name": "vault"
+        },
         {
           "name": "strategy",
           "writable": true
         },
         {
-          "name": "vault",
-          "relations": [
-            "strategy"
-          ]
+          "name": "strategist",
+          "writable": true,
+          "signer": true
         },
         {
-          "name": "strategist",
-          "signer": true,
-          "relations": [
-            "vault"
-          ]
+          "name": "magic_program",
+          "address": "Magic11111111111111111111111111111111111111"
+        },
+        {
+          "name": "magic_context",
+          "writable": true,
+          "address": "MagicContext1111111111111111111111111111111"
         }
       ],
-      "args": [
-        {
-          "name": "buy_trigger_score",
-          "type": "u8"
-        },
-        {
-          "name": "sell_trigger_score",
-          "type": "u8"
-        },
-        {
-          "name": "target_allocation_bps",
-          "type": "u16"
-        }
-      ]
+      "args": []
     },
     {
       "name": "initialize_demo_pool",
@@ -501,33 +482,7 @@
       "accounts": [
         {
           "name": "demo_pool",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  100,
-                  101,
-                  109,
-                  111,
-                  95,
-                  112,
-                  111,
-                  111,
-                  108
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "quote_mint"
-              },
-              {
-                "kind": "account",
-                "path": "base_mint"
-              }
-            ]
-          }
+          "writable": true
         },
         {
           "name": "quote_mint"
@@ -537,68 +492,11 @@
         },
         {
           "name": "pool_quote_vault",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  112,
-                  111,
-                  111,
-                  108,
-                  95,
-                  113,
-                  117,
-                  111,
-                  116,
-                  101,
-                  95,
-                  118,
-                  97,
-                  117,
-                  108,
-                  116
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "demo_pool"
-              }
-            ]
-          }
+          "writable": true
         },
         {
           "name": "pool_base_vault",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  112,
-                  111,
-                  111,
-                  108,
-                  95,
-                  98,
-                  97,
-                  115,
-                  101,
-                  95,
-                  118,
-                  97,
-                  117,
-                  108,
-                  116
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "demo_pool"
-              }
-            ]
-          }
+          "writable": true
         },
         {
           "name": "payer",
@@ -606,16 +504,13 @@
           "signer": true
         },
         {
-          "name": "system_program",
-          "address": "11111111111111111111111111111111"
+          "name": "system_program"
         },
         {
-          "name": "token_program",
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+          "name": "token_program"
         },
         {
-          "name": "rent",
-          "address": "SysvarRent111111111111111111111111111111111"
+          "name": "rent"
         }
       ],
       "args": [
@@ -626,168 +521,10 @@
       ]
     },
     {
-      "name": "initialize_vault",
-      "docs": [
-        "1. Initialize master vault state and associated token vaults on Solana L1"
-      ],
-      "discriminator": [
-        48,
-        191,
-        163,
-        44,
-        71,
-        129,
-        63,
-        164
-      ],
-      "accounts": [
-        {
-          "name": "vault",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  118,
-                  97,
-                  117,
-                  108,
-                  116
-                ]
-              },
-              {
-                "kind": "arg",
-                "path": "vault_id"
-              }
-            ]
-          }
-        },
-        {
-          "name": "quote_mint"
-        },
-        {
-          "name": "approved_target_mint"
-        },
-        {
-          "name": "quote_vault",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  113,
-                  117,
-                  111,
-                  116,
-                  101,
-                  95,
-                  118,
-                  97,
-                  117,
-                  108,
-                  116
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "vault"
-              }
-            ]
-          }
-        },
-        {
-          "name": "target_vault",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  116,
-                  97,
-                  114,
-                  103,
-                  101,
-                  116,
-                  95,
-                  118,
-                  97,
-                  117,
-                  108,
-                  116
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "vault"
-              }
-            ]
-          }
-        },
-        {
-          "name": "strategy",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  115,
-                  116,
-                  114,
-                  97,
-                  116,
-                  101,
-                  103,
-                  121
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "vault"
-              }
-            ]
-          }
-        },
-        {
-          "name": "strategist",
-          "writable": true,
-          "signer": true
-        },
-        {
-          "name": "system_program",
-          "address": "11111111111111111111111111111111"
-        },
-        {
-          "name": "token_program",
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-        },
-        {
-          "name": "rent",
-          "address": "SysvarRent111111111111111111111111111111111"
-        }
-      ],
-      "args": [
-        {
-          "name": "vault_id",
-          "type": "u64"
-        },
-        {
-          "name": "max_position_bps",
-          "type": "u16"
-        },
-        {
-          "name": "daily_loss_limit_bps",
-          "type": "u16"
-        }
-      ]
-    },
-    {
       "name": "simulate_market_move",
       "docs": [
-        "10. Devnet-only helper to simulate market price shocks and test circuit breakers"
+        "10. Devnet-only helper to simulate market price shocks and test circuit breakers.",
+        "Strategist-only (`has_one = strategist`); nobody else can halt the vault."
       ],
       "discriminator": [
         135,
@@ -817,73 +554,20 @@
       ]
     },
     {
-      "name": "undelegate_strategy",
+      "name": "reset_breaker",
       "docs": [
-        "8. Undelegate strategy from PER back to Solana L1"
+        "11. Governed unhalt: the strategist clears a halt and restarts the rolling loss window at the current NAV.",
+        "Depositors can withdraw at any time regardless of the halt flag."
       ],
       "discriminator": [
-        70,
-        9,
-        61,
-        190,
-        254,
-        144,
-        227,
-        189
-      ],
-      "accounts": [
-        {
-          "name": "vault"
-        },
-        {
-          "name": "strategy",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  115,
-                  116,
-                  114,
-                  97,
-                  116,
-                  101,
-                  103,
-                  121
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "vault"
-              }
-            ]
-          }
-        },
-        {
-          "name": "strategist",
-          "signer": true,
-          "relations": [
-            "vault"
-          ]
-        }
-      ],
-      "args": []
-    },
-    {
-      "name": "withdraw",
-      "docs": [
-        "7. Depositor withdrawal escape hatch: permanently open even during halts (Solana L1)"
-      ],
-      "discriminator": [
-        183,
-        18,
-        70,
-        156,
-        148,
-        109,
-        161,
-        34
+        76,
+        102,
+        147,
+        41,
+        41,
+        213,
+        230,
+        221
       ],
       "accounts": [
         {
@@ -891,59 +575,191 @@
           "writable": true
         },
         {
-          "name": "depositor_position",
+          "name": "quote_vault"
+        },
+        {
+          "name": "target_vault"
+        },
+        {
+          "name": "demo_pool"
+        },
+        {
+          "name": "pool_quote_vault"
+        },
+        {
+          "name": "pool_base_vault"
+        },
+        {
+          "name": "strategist",
+          "signer": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "init_pending_order",
+      "docs": [
+        "12. Create the public PendingOrder slot for a vault (Solana L1)."
+      ],
+      "discriminator": [
+        159,
+        35,
+        206,
+        249,
+        192,
+        127,
+        8,
+        225
+      ],
+      "accounts": [
+        {
+          "name": "vault"
+        },
+        {
+          "name": "pending_order",
+          "writable": true
+        },
+        {
+          "name": "strategist",
           "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  100,
-                  101,
-                  112,
-                  111,
-                  115,
-                  105,
-                  116,
-                  111,
-                  114
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "vault"
-              },
-              {
-                "kind": "account",
-                "path": "owner"
-              }
-            ]
-          }
+          "signer": true
         },
         {
-          "name": "quote_vault",
+          "name": "system_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "delegate_pending_order",
+      "docs": [
+        "13. Delegate the PendingOrder slot to the same TDX validator as the SealedStrategy."
+      ],
+      "discriminator": [
+        93,
+        52,
+        161,
+        210,
+        212,
+        98,
+        154,
+        120
+      ],
+      "accounts": [
+        {
+          "name": "vault"
+        },
+        {
+          "name": "order_account"
+        },
+        {
+          "name": "buffer_pending_order",
           "writable": true
         },
         {
-          "name": "depositor_token_account",
+          "name": "delegation_record_pending_order",
           "writable": true
         },
         {
-          "name": "owner",
-          "signer": true,
-          "relations": [
-            "depositor_position"
-          ]
+          "name": "delegation_metadata_pending_order",
+          "writable": true
         },
         {
-          "name": "token_program",
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+          "name": "pending_order",
+          "writable": true
+        },
+        {
+          "name": "strategist",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "owner_program"
+        },
+        {
+          "name": "delegation_program"
+        },
+        {
+          "name": "system_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "publish_order",
+      "docs": [
+        "14. Commit ONLY the PendingOrder from the PER to Solana L1. The SealedStrategy is never committed,",
+        "so its thresholds stay inside the enclave while the firewall can read the resulting order."
+      ],
+      "discriminator": [
+        193,
+        80,
+        100,
+        107,
+        55,
+        42,
+        226,
+        147
+      ],
+      "accounts": [
+        {
+          "name": "vault"
+        },
+        {
+          "name": "pending_order",
+          "writable": true
+        },
+        {
+          "name": "strategist",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "magic_program",
+          "address": "Magic11111111111111111111111111111111111111"
+        },
+        {
+          "name": "magic_context",
+          "writable": true,
+          "address": "MagicContext1111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "process_undelegation",
+      "discriminator": [
+        196,
+        28,
+        41,
+        206,
+        48,
+        37,
+        51,
+        167
+      ],
+      "accounts": [
+        {
+          "name": "base_account",
+          "writable": true
+        },
+        {
+          "name": "buffer"
+        },
+        {
+          "name": "payer",
+          "writable": true
+        },
+        {
+          "name": "system_program"
         }
       ],
       "args": [
         {
-          "name": "shares_to_burn",
-          "type": "u64"
+          "name": "account_seeds",
+          "type": {
+            "vec": "bytes"
+          }
         }
       ]
     }
@@ -976,6 +792,19 @@
       ]
     },
     {
+      "name": "PendingOrder",
+      "discriminator": [
+        37,
+        33,
+        135,
+        93,
+        153,
+        120,
+        206,
+        95
+      ]
+    },
+    {
       "name": "SealedStrategy",
       "discriminator": [
         21,
@@ -1002,6 +831,34 @@
       ]
     }
   ],
+  "events": [
+    {
+      "discriminator": [
+        108,
+        198,
+        235,
+        208,
+        124,
+        113,
+        227,
+        174
+      ],
+      "name": "BreakerReset"
+    },
+    {
+      "discriminator": [
+        248,
+        29,
+        234,
+        230,
+        10,
+        90,
+        65,
+        84
+      ],
+      "name": "BreakerTripped"
+    }
+  ],
   "errors": [
     {
       "code": 6000,
@@ -1026,7 +883,7 @@
     {
       "code": 6004,
       "name": "InvalidTradeNonce",
-      "msg": "Execution nonce does not match sequential counter."
+      "msg": "Order nonce is not newer than the last executed trade (stale or replayed order)."
     },
     {
       "code": 6005,
@@ -1047,9 +904,74 @@
       "code": 6008,
       "name": "MathOverflow",
       "msg": "Invalid calculation or arithmetic overflow."
+    },
+    {
+      "code": 6009,
+      "name": "VaultNotHalted",
+      "msg": "Vault is not halted; there is nothing to reset."
+    },
+    {
+      "code": 6010,
+      "name": "NoPendingOrder",
+      "msg": "There is no actionable order: the enclave's latest decision was HOLD."
+    },
+    {
+      "code": 6011,
+      "name": "InvalidAmount",
+      "msg": "Amount must be greater than zero."
+    },
+    {
+      "code": 6012,
+      "name": "InvalidOrderAccount",
+      "msg": "Order account is not the vault's PendingOrder PDA or is not owned by this program or the delegation program."
     }
   ],
   "types": [
+    {
+      "name": "BreakerReset",
+      "type": {
+        "fields": [
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "nav",
+            "type": "u64"
+          },
+          {
+            "name": "timestamp",
+            "type": "i64"
+          }
+        ],
+        "kind": "struct"
+      }
+    },
+    {
+      "name": "BreakerTripped",
+      "type": {
+        "fields": [
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "drawdown_bps",
+            "type": "u64"
+          },
+          {
+            "docs": [
+              "None when emitted from `simulate_market_move` (no pool accounts to price the target side)."
+            ],
+            "name": "nav",
+            "type": {
+              "option": "u64"
+            }
+          }
+        ],
+        "kind": "struct"
+      }
+    },
     {
       "name": "DemoSwapPool",
       "type": {
@@ -1102,6 +1024,47 @@
           {
             "name": "deposited_at",
             "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PendingOrder",
+      "docs": [
+        "Public order slot for a vault. The SealedStrategy (secret thresholds) stays private inside the",
+        "enclave; only this small order record is committed to Solana L1, where the firewall reads it."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "nonce",
+            "type": "u64"
+          },
+          {
+            "name": "side",
+            "type": "u8"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "signal_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           },
           {
             "name": "bump",

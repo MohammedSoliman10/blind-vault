@@ -7,12 +7,17 @@
  */
 
 import { getSupabaseClient } from "./client";
+import { DEMO } from "../solana/demo-addresses";
 
 export type ArenaEventType =
   | "ATTACK_BLOCKED"
   | "TRADE_EXECUTED"
+  | "DEPOSIT"
+  | "WITHDRAW"
   | "CIRCUIT_BREAKER_TRIPPED"
+  | "EMERGENCY_EXIT"
   | "EMERGENCY_EXIT_EXECUTED"
+  | "MARKET_SHOCK"
   | "GUEST_FAUCET"
   | "SIGNAL_EVALUATED"
   | "CONTRACT_INITIALIZED"
@@ -30,7 +35,10 @@ export interface ArenaEvent {
   errorMessage?: string;
   timestamp: string;
   explorerUrl: string;
-  proofType?: "ENCLAVE_ACL" | "L1_PREFLIGHT" | "DEVNET_TX" | "SYSTEM";
+  proofType?: "ENCLAVE_ACL" | "L1_PREFLIGHT" | "DEVNET_TX" | "SYSTEM" | "LOCAL_MODEL" | "SIMULATION";
+  /** true only for rows the relayer wrote itself (it knows the real signature); browser-reported rows are false */
+  verified?: boolean;
+  source?: "server" | "client" | "local";
   details?: Record<string, any>;
 }
 
@@ -42,7 +50,7 @@ const presenceListeners: Set<PresenceListener> = new Set();
 let activePresenceCount = 1;
 
 export const DEFAULT_PROGRAM_ID =
-  process.env.NEXT_PUBLIC_PROGRAM_ID || "6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N";
+  DEMO.programId;
 
 /**
  * Validates whether a signature string is an authentic 87-88 character Base58 Solana tx signature.
@@ -68,15 +76,17 @@ export function getExplorerUrl(sig?: string | null, programId = DEFAULT_PROGRAM_
  * Normalizes database row or payload to strongly typed ArenaEvent.
  */
 export function normalizeEvent(row: any): ArenaEvent {
-  const sig = row.tx_signature || row.signature || null;
+  const sig = row.tx_signature || row.signature || row.txSignature || null;
   const isReal = isRealSolanaTxSignature(sig);
   const cleanSig = isReal ? sig : null;
   const vault = row.vault_pubkey || row.vault || DEFAULT_PROGRAM_ID;
 
-  let proofType: "ENCLAVE_ACL" | "L1_PREFLIGHT" | "DEVNET_TX" | "SYSTEM" = "L1_PREFLIGHT";
+  let proofType: "ENCLAVE_ACL" | "L1_PREFLIGHT" | "DEVNET_TX" | "SYSTEM" | "LOCAL_MODEL" | "SIMULATION" = "L1_PREFLIGHT";
   if (isReal) {
     proofType = "DEVNET_TX";
   } else if (
+    row.error_code === "TeeAccessDenied" ||
+    row.error_code === "TeeAccountHidden" ||
     row.error_code === "IntelTDXHardwareAcl" ||
     row.attack_type === "PEEK_STRATEGY" ||
     (row.details && row.details.attackType === "PEEK_STRATEGY")
@@ -97,6 +107,8 @@ export function normalizeEvent(row: any): ArenaEvent {
     timestamp: row.created_at || row.timestamp || new Date().toISOString(),
     explorerUrl: getExplorerUrl(cleanSig, vault),
     proofType,
+    verified: row.verified === true,
+    source: row.source === "client" ? "client" : row.source === "server" ? "server" : "local",
     details: row.details || row.metadata || {},
   };
 }
@@ -166,19 +178,47 @@ export function subscribeToPresence(userPubkey: string, onCountChange: PresenceL
   };
 }
 
+const guestTokens = new Map<string, { token: string; expiresAt: number }>();
+
+/** Guest-session token (HMAC bound to the pubkey), cached in memory only. */
+async function getGuestToken(pubkey: string): Promise<{ token: string; expiresAt: number } | null> {
+  const cached = guestTokens.get(pubkey);
+  if (cached && cached.expiresAt > Date.now() + 60_000) return cached;
+  try {
+    const res = await fetch("/api/guest-session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pubkey }),
+    });
+    if (!res.ok) return null;
+    const session = await res.json();
+    guestTokens.set(pubkey, session);
+    return session;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Records an arena event:
- * 1. Broadcasts locally to all in-browser listeners for instant zero-latency UI updates.
- * 2. Emits an asynchronous POST to /api/arena-events where the serverless backend
- *    persists it with SUPABASE_SERVICE_ROLE_KEY (avoiding browser RLS HTTP 400 errors).
+ * Records an arena event.
+ *  1. Always broadcasts locally to in-browser listeners for instant UI updates.
+ *  2. Only when `persist` is true (attack-lab results that the browser itself observed) is it also posted to
+ *     /api/arena-events with a guest-session token. That row is stored as client-reported / unverified.
+ *     On-chain actions (deposit, withdraw, faucet, trade) are written to the ledger by the relayer, which
+ *     knows the real transaction signature, so they are NOT posted from the browser.
  */
-export async function emitArenaEvent(eventInput: Omit<ArenaEvent, "id" | "explorerUrl">): Promise<ArenaEvent> {
+export async function emitArenaEvent(
+  eventInput: Omit<ArenaEvent, "id" | "explorerUrl">,
+  options: { persist?: boolean } = {}
+): Promise<ArenaEvent> {
   const event = normalizeEvent({
     ...eventInput,
     id: "evt-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
   });
+  // A browser-originated event is never "verified"
+  event.verified = false;
+  event.source = "local";
 
-  // Notify local in-browser subscribers immediately
   localListeners.forEach((fn) => {
     try {
       fn(event);
@@ -187,27 +227,34 @@ export async function emitArenaEvent(eventInput: Omit<ArenaEvent, "id" | "explor
     }
   });
 
-  // Persist to Supabase via server route (bypasses RLS safely)
-  if (typeof window !== "undefined") {
-    fetch("/api/arena-events", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        event_type: event.eventType,
-        status: event.status,
-        actor_pubkey: event.actor,
-        vault_pubkey: event.vault,
-        tx_signature: event.txSignature,
-        error_code: event.errorCode,
-        error_message: event.errorMessage,
-        details: {
-          attackType: event.attackType,
-          ...(event.details || {}),
-        },
-      }),
-    }).catch((err) => {
-      console.warn("Non-fatal error logging event to /api/arena-events:", err.message);
-    });
+  if (options.persist && typeof window !== "undefined") {
+    getGuestToken(event.actor)
+      .then((session) => {
+        if (!session) return;
+        return fetch("/api/arena-events", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-guest-token": session.token,
+            "x-guest-expires": String(session.expiresAt),
+          },
+          body: JSON.stringify({
+            event_type: event.eventType,
+            status: event.status,
+            actor_pubkey: event.actor,
+            vault_pubkey: DEMO.programId,
+            error_code: event.errorCode,
+            error_message: event.errorMessage,
+            details: {
+              attackType: event.attackType,
+              ...(event.details || {}),
+            },
+          }),
+        });
+      })
+      .catch((err) => {
+        console.warn("Non-fatal error logging event to /api/arena-events:", err?.message);
+      });
   }
 
   return event;

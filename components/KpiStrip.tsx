@@ -9,6 +9,8 @@ import { cx } from "./ui/cx";
 interface KpiStripProps {
   tvlUsdc: number;
   depositorShares: number;
+  /** vault.total_shares (decimal). NAV per share is vault NAV / total shares, never NAV / one user's shares. */
+  totalShares?: number;
   isHalted: boolean;
 }
 
@@ -52,11 +54,10 @@ function Cell({
   );
 }
 
-export function KpiStrip({ tvlUsdc, depositorShares, isHalted }: KpiStripProps) {
+export function KpiStrip({ tvlUsdc, depositorShares, totalShares = 0, isHalted }: KpiStripProps) {
   const maxTradeCap = tvlUsdc * 0.2;
-  const sharesCount = depositorShares / 1000;
-  const navPerShare = tvlUsdc > 0 && sharesCount > 0 ? tvlUsdc / sharesCount : 1.0;
-  const drawdownVal = isHalted ? 6.0 : 0.0;
+  const sharesCount = depositorShares;
+  const navPerShare = tvlUsdc > 0 && totalShares > 0 ? tvlUsdc / totalShares : 1.0;
 
   const [flashing, setFlashing] = useState(false);
   const prevTvlRef = useRef(tvlUsdc);
@@ -136,17 +137,18 @@ export function KpiStrip({ tvlUsdc, depositorShares, isHalted }: KpiStripProps) 
               </Chip>
             ) : (
               <Chip tone="outline" icon={<ShieldCheck className="h-3 w-3" strokeWidth={2} />}>
-                Safe
+                Armed
               </Chip>
             )
           }
           value={
+            // The live drawdown is only evaluated inside execute_bounded_trade, so no percentage is invented here.
             <>
-              <NumberFlow value={drawdownVal} format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }} />
-              <span className={unit}>% of 5.0%</span>
+              {isHalted ? "Halted" : "5.0"}
+              {!isHalted && <span className={unit}>% rolling limit</span>}
             </>
           }
-          foot="Auto-halt circuit breaker"
+          foot="Checked on every trade; halt flag read from the vault"
         />
       </div>
     </section>

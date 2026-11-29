@@ -14,8 +14,6 @@ import {
   getBytesEncoder,
   getStructDecoder,
   getStructEncoder,
-  getU64Decoder,
-  getU64Encoder,
   SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
   SolanaError,
   transformEncoder,
@@ -35,14 +33,12 @@ import {
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
-  getAddressFromResolvedInstructionAccount,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
   type InstructionSignerInput,
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findStrategyPda } from "../pdas";
 import { BLIND_VAULT_PROGRAM_ADDRESS } from "../programs";
 
 export const EXECUTE_BOUNDED_TRADE_DISCRIMINATOR: ReadonlyUint8Array =
@@ -57,7 +53,7 @@ export function getExecuteBoundedTradeDiscriminatorBytes(): ReadonlyUint8Array {
 export type ExecuteBoundedTradeInstruction<
   TProgram extends string = typeof BLIND_VAULT_PROGRAM_ADDRESS,
   TAccountVault extends string | AccountMeta<string> = string,
-  TAccountStrategy extends string | AccountMeta<string> = string,
+  TAccountPendingOrder extends string | AccountMeta<string> = string,
   TAccountQuoteVault extends string | AccountMeta<string> = string,
   TAccountTargetVault extends string | AccountMeta<string> = string,
   TAccountDemoPool extends string | AccountMeta<string> = string,
@@ -74,9 +70,9 @@ export type ExecuteBoundedTradeInstruction<
       TAccountVault extends string
         ? WritableAccount<TAccountVault>
         : TAccountVault,
-      TAccountStrategy extends string
-        ? WritableAccount<TAccountStrategy>
-        : TAccountStrategy,
+      TAccountPendingOrder extends string
+        ? ReadonlyAccount<TAccountPendingOrder>
+        : TAccountPendingOrder,
       TAccountQuoteVault extends string
         ? WritableAccount<TAccountQuoteVault>
         : TAccountQuoteVault,
@@ -105,19 +101,13 @@ export type ExecuteBoundedTradeInstruction<
 
 export type ExecuteBoundedTradeInstructionData = {
   discriminator: ReadonlyUint8Array;
-  amount: bigint;
 };
 
-export type ExecuteBoundedTradeInstructionDataArgs = {
-  amount: number | bigint;
-};
+export type ExecuteBoundedTradeInstructionDataArgs = {};
 
 export function getExecuteBoundedTradeInstructionDataEncoder(): FixedSizeEncoder<ExecuteBoundedTradeInstructionDataArgs> {
   return transformEncoder(
-    getStructEncoder([
-      ["discriminator", fixEncoderSize(getBytesEncoder(), 8)],
-      ["amount", getU64Encoder()],
-    ]),
+    getStructEncoder([["discriminator", fixEncoderSize(getBytesEncoder(), 8)]]),
     (value) => ({
       ...value,
       discriminator: EXECUTE_BOUNDED_TRADE_DISCRIMINATOR,
@@ -128,7 +118,6 @@ export function getExecuteBoundedTradeInstructionDataEncoder(): FixedSizeEncoder
 export function getExecuteBoundedTradeInstructionDataDecoder(): FixedSizeDecoder<ExecuteBoundedTradeInstructionData> {
   return getStructDecoder([
     ["discriminator", fixDecoderSize(getBytesDecoder(), 8)],
-    ["amount", getU64Decoder()],
   ]);
 }
 
@@ -142,239 +131,10 @@ export function getExecuteBoundedTradeInstructionDataCodec(): FixedSizeCodec<
   );
 }
 
-export type ExecuteBoundedTradeAsyncInput<
-  TAccountVault extends InstructionAccountInput = InstructionAccountInput,
-  TAccountStrategy extends InstructionAccountInput = InstructionAccountInput,
-  TAccountQuoteVault extends InstructionAccountInput = InstructionAccountInput,
-  TAccountTargetVault extends InstructionAccountInput = InstructionAccountInput,
-  TAccountDemoPool extends InstructionAccountInput = InstructionAccountInput,
-  TAccountPoolQuoteVault extends InstructionAccountInput =
-    InstructionAccountInput,
-  TAccountPoolBaseVault extends InstructionAccountInput =
-    InstructionAccountInput,
-  TAccountStrategist extends InstructionSignerInput = InstructionSignerInput,
-  TAccountTokenProgram extends InstructionAccountInput =
-    InstructionAccountInput,
-> = {
-  vault: TAccountVault;
-  strategy?: TAccountStrategy;
-  quoteVault: TAccountQuoteVault;
-  targetVault: TAccountTargetVault;
-  demoPool: TAccountDemoPool;
-  poolQuoteVault: TAccountPoolQuoteVault;
-  poolBaseVault: TAccountPoolBaseVault;
-  strategist: TAccountStrategist;
-  tokenProgram?: TAccountTokenProgram;
-  amount: ExecuteBoundedTradeInstructionDataArgs["amount"];
-};
-
-export async function getExecuteBoundedTradeInstructionAsync<
-  TAccountVault extends InstructionAccountInput,
-  TAccountStrategy extends InstructionAccountInput,
-  TAccountQuoteVault extends InstructionAccountInput,
-  TAccountTargetVault extends InstructionAccountInput,
-  TAccountDemoPool extends InstructionAccountInput,
-  TAccountPoolQuoteVault extends InstructionAccountInput,
-  TAccountPoolBaseVault extends InstructionAccountInput,
-  TAccountStrategist extends InstructionSignerInput,
-  TAccountTokenProgram extends InstructionAccountInput,
-  TProgramAddress extends Address = typeof BLIND_VAULT_PROGRAM_ADDRESS,
->(
-  input: ExecuteBoundedTradeAsyncInput<
-    TAccountVault,
-    TAccountStrategy,
-    TAccountQuoteVault,
-    TAccountTargetVault,
-    TAccountDemoPool,
-    TAccountPoolQuoteVault,
-    TAccountPoolBaseVault,
-    TAccountStrategist,
-    TAccountTokenProgram
-  >,
-  config?: {
-    programAddress?: TProgramAddress | { readonly address: TProgramAddress };
-  },
-): Promise<
-  ExecuteBoundedTradeInstruction<
-    TProgramAddress,
-    ResolvedInstructionAccountMeta<
-      TAccountVault,
-      InstructionAccountInputAddress<TAccountVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountStrategy,
-      InstructionAccountInputAddress<TAccountStrategy>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountQuoteVault,
-      InstructionAccountInputAddress<TAccountQuoteVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountTargetVault,
-      InstructionAccountInputAddress<TAccountTargetVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountDemoPool,
-      InstructionAccountInputAddress<TAccountDemoPool>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountPoolQuoteVault,
-      InstructionAccountInputAddress<TAccountPoolQuoteVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountPoolBaseVault,
-      InstructionAccountInputAddress<TAccountPoolBaseVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountStrategist,
-      InstructionAccountInputAddress<TAccountStrategist>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountTokenProgram,
-      InstructionAccountInputAddress<TAccountTokenProgram>
-    >
-  >
-> {
-  // Program address.
-  const programAddressInput =
-    config?.programAddress ?? BLIND_VAULT_PROGRAM_ADDRESS;
-  const programAddress =
-    typeof programAddressInput === "string"
-      ? programAddressInput
-      : programAddressInput.address;
-
-  // Account meta helper.
-  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
-
-  // Original accounts.
-  const originalAccounts = {
-    vault: { value: input.vault ?? null, isSigner: false, isWritable: true },
-    strategy: {
-      value: input.strategy ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    quoteVault: {
-      value: input.quoteVault ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    targetVault: {
-      value: input.targetVault ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    demoPool: {
-      value: input.demoPool ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    poolQuoteVault: {
-      value: input.poolQuoteVault ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    poolBaseVault: {
-      value: input.poolBaseVault ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    strategist: {
-      value: input.strategist ?? null,
-      isSigner: true,
-      isWritable: false,
-    },
-    tokenProgram: {
-      value: input.tokenProgram ?? null,
-      isSigner: false,
-      isWritable: false,
-    },
-  };
-  const accounts = originalAccounts as Record<
-    keyof typeof originalAccounts,
-    ResolvedInstructionAccount
-  >;
-
-  // Original args.
-  const args = { ...input };
-
-  // Resolve default values.
-  if (!accounts.strategy.value) {
-    accounts.strategy.value = await findStrategyPda(
-      {
-        vault: getAddressFromResolvedInstructionAccount(
-          "vault",
-          accounts.vault.value,
-        ),
-      },
-      { programAddress },
-    );
-  }
-  if (!accounts.tokenProgram.value) {
-    accounts.tokenProgram.value =
-      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
-  }
-
-  return Object.freeze({
-    accounts: [
-      getAccountMeta("vault", accounts.vault),
-      getAccountMeta("strategy", accounts.strategy),
-      getAccountMeta("quoteVault", accounts.quoteVault),
-      getAccountMeta("targetVault", accounts.targetVault),
-      getAccountMeta("demoPool", accounts.demoPool),
-      getAccountMeta("poolQuoteVault", accounts.poolQuoteVault),
-      getAccountMeta("poolBaseVault", accounts.poolBaseVault),
-      getAccountMeta("strategist", accounts.strategist),
-      getAccountMeta("tokenProgram", accounts.tokenProgram),
-    ],
-    data: getExecuteBoundedTradeInstructionDataEncoder().encode(
-      args as ExecuteBoundedTradeInstructionDataArgs,
-    ),
-    programAddress,
-  } as ExecuteBoundedTradeInstruction<
-    TProgramAddress,
-    ResolvedInstructionAccountMeta<
-      TAccountVault,
-      InstructionAccountInputAddress<TAccountVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountStrategy,
-      InstructionAccountInputAddress<TAccountStrategy>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountQuoteVault,
-      InstructionAccountInputAddress<TAccountQuoteVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountTargetVault,
-      InstructionAccountInputAddress<TAccountTargetVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountDemoPool,
-      InstructionAccountInputAddress<TAccountDemoPool>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountPoolQuoteVault,
-      InstructionAccountInputAddress<TAccountPoolQuoteVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountPoolBaseVault,
-      InstructionAccountInputAddress<TAccountPoolBaseVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountStrategist,
-      InstructionAccountInputAddress<TAccountStrategist>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountTokenProgram,
-      InstructionAccountInputAddress<TAccountTokenProgram>
-    >
-  >);
-}
-
 export type ExecuteBoundedTradeInput<
   TAccountVault extends InstructionAccountInput = InstructionAccountInput,
-  TAccountStrategy extends InstructionAccountInput = InstructionAccountInput,
+  TAccountPendingOrder extends InstructionAccountInput =
+    InstructionAccountInput,
   TAccountQuoteVault extends InstructionAccountInput = InstructionAccountInput,
   TAccountTargetVault extends InstructionAccountInput = InstructionAccountInput,
   TAccountDemoPool extends InstructionAccountInput = InstructionAccountInput,
@@ -387,7 +147,8 @@ export type ExecuteBoundedTradeInput<
     InstructionAccountInput,
 > = {
   vault: TAccountVault;
-  strategy: TAccountStrategy;
+  /** from the enclave); validated and deserialized manually in `load_pending_order`. */
+  pendingOrder: TAccountPendingOrder;
   quoteVault: TAccountQuoteVault;
   targetVault: TAccountTargetVault;
   demoPool: TAccountDemoPool;
@@ -395,12 +156,11 @@ export type ExecuteBoundedTradeInput<
   poolBaseVault: TAccountPoolBaseVault;
   strategist: TAccountStrategist;
   tokenProgram?: TAccountTokenProgram;
-  amount: ExecuteBoundedTradeInstructionDataArgs["amount"];
 };
 
 export function getExecuteBoundedTradeInstruction<
   TAccountVault extends InstructionAccountInput,
-  TAccountStrategy extends InstructionAccountInput,
+  TAccountPendingOrder extends InstructionAccountInput,
   TAccountQuoteVault extends InstructionAccountInput,
   TAccountTargetVault extends InstructionAccountInput,
   TAccountDemoPool extends InstructionAccountInput,
@@ -412,7 +172,7 @@ export function getExecuteBoundedTradeInstruction<
 >(
   input: ExecuteBoundedTradeInput<
     TAccountVault,
-    TAccountStrategy,
+    TAccountPendingOrder,
     TAccountQuoteVault,
     TAccountTargetVault,
     TAccountDemoPool,
@@ -431,8 +191,8 @@ export function getExecuteBoundedTradeInstruction<
     InstructionAccountInputAddress<TAccountVault>
   >,
   ResolvedInstructionAccountMeta<
-    TAccountStrategy,
-    InstructionAccountInputAddress<TAccountStrategy>
+    TAccountPendingOrder,
+    InstructionAccountInputAddress<TAccountPendingOrder>
   >,
   ResolvedInstructionAccountMeta<
     TAccountQuoteVault,
@@ -477,10 +237,10 @@ export function getExecuteBoundedTradeInstruction<
   // Original accounts.
   const originalAccounts = {
     vault: { value: input.vault ?? null, isSigner: false, isWritable: true },
-    strategy: {
-      value: input.strategy ?? null,
+    pendingOrder: {
+      value: input.pendingOrder ?? null,
       isSigner: false,
-      isWritable: true,
+      isWritable: false,
     },
     quoteVault: {
       value: input.quoteVault ?? null,
@@ -523,9 +283,6 @@ export function getExecuteBoundedTradeInstruction<
     ResolvedInstructionAccount
   >;
 
-  // Original args.
-  const args = { ...input };
-
   // Resolve default values.
   if (!accounts.tokenProgram.value) {
     accounts.tokenProgram.value =
@@ -535,7 +292,7 @@ export function getExecuteBoundedTradeInstruction<
   return Object.freeze({
     accounts: [
       getAccountMeta("vault", accounts.vault),
-      getAccountMeta("strategy", accounts.strategy),
+      getAccountMeta("pendingOrder", accounts.pendingOrder),
       getAccountMeta("quoteVault", accounts.quoteVault),
       getAccountMeta("targetVault", accounts.targetVault),
       getAccountMeta("demoPool", accounts.demoPool),
@@ -544,9 +301,7 @@ export function getExecuteBoundedTradeInstruction<
       getAccountMeta("strategist", accounts.strategist),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
     ],
-    data: getExecuteBoundedTradeInstructionDataEncoder().encode(
-      args as ExecuteBoundedTradeInstructionDataArgs,
-    ),
+    data: getExecuteBoundedTradeInstructionDataEncoder().encode({}),
     programAddress,
   } as ExecuteBoundedTradeInstruction<
     TProgramAddress,
@@ -555,8 +310,8 @@ export function getExecuteBoundedTradeInstruction<
       InstructionAccountInputAddress<TAccountVault>
     >,
     ResolvedInstructionAccountMeta<
-      TAccountStrategy,
-      InstructionAccountInputAddress<TAccountStrategy>
+      TAccountPendingOrder,
+      InstructionAccountInputAddress<TAccountPendingOrder>
     >,
     ResolvedInstructionAccountMeta<
       TAccountQuoteVault,
@@ -596,7 +351,8 @@ export type ParsedExecuteBoundedTradeInstruction<
   programAddress: Address<TProgram>;
   accounts: {
     vault: TAccountMetas[0];
-    strategy: TAccountMetas[1];
+    /** from the enclave); validated and deserialized manually in `load_pending_order`. */
+    pendingOrder: TAccountMetas[1];
     quoteVault: TAccountMetas[2];
     targetVault: TAccountMetas[3];
     demoPool: TAccountMetas[4];
@@ -635,7 +391,7 @@ export function parseExecuteBoundedTradeInstruction<
     programAddress: instruction.programAddress,
     accounts: {
       vault: getNextAccount(),
-      strategy: getNextAccount(),
+      pendingOrder: getNextAccount(),
       quoteVault: getNextAccount(),
       targetVault: getNextAccount(),
       demoPool: getNextAccount(),

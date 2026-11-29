@@ -38,28 +38,37 @@ import {
 import {
   getDemoSwapPoolCodec,
   getDepositorPositionCodec,
+  getPendingOrderCodec,
   getSealedStrategyCodec,
   getVaultStateCodec,
   type DemoSwapPool,
   type DemoSwapPoolArgs,
   type DepositorPosition,
   type DepositorPositionArgs,
+  type PendingOrder,
+  type PendingOrderArgs,
   type SealedStrategy,
   type SealedStrategyArgs,
   type VaultState,
   type VaultStateArgs,
 } from "../accounts";
 import {
-  getDelegateStrategyInstructionAsync,
-  getDepositInstructionAsync,
+  getDelegatePendingOrderInstruction,
+  getDelegateStrategyInstruction,
+  getDepositInstruction,
   getEvaluateSignalPrivateInstruction,
-  getExecuteBoundedTradeInstructionAsync,
+  getExecuteBoundedTradeInstruction,
   getInitAndSealStrategyInstruction,
-  getInitializeDemoPoolInstructionAsync,
-  getInitializeVaultInstructionAsync,
+  getInitializeDemoPoolInstruction,
+  getInitializeVaultInstruction,
+  getInitPendingOrderInstruction,
+  getProcessUndelegationInstruction,
+  getPublishOrderInstruction,
+  getResetBreakerInstruction,
   getSimulateMarketMoveInstruction,
-  getUndelegateStrategyInstructionAsync,
-  getWithdrawInstructionAsync,
+  getUndelegateStrategyInstruction,
+  getWithdrawInstruction,
+  parseDelegatePendingOrderInstruction,
   parseDelegateStrategyInstruction,
   parseDepositInstruction,
   parseEvaluateSignalPrivateInstruction,
@@ -67,16 +76,23 @@ import {
   parseInitAndSealStrategyInstruction,
   parseInitializeDemoPoolInstruction,
   parseInitializeVaultInstruction,
+  parseInitPendingOrderInstruction,
+  parseProcessUndelegationInstruction,
+  parsePublishOrderInstruction,
+  parseResetBreakerInstruction,
   parseSimulateMarketMoveInstruction,
   parseUndelegateStrategyInstruction,
   parseWithdrawInstruction,
-  type DelegateStrategyAsyncInput,
-  type DepositAsyncInput,
+  type DelegatePendingOrderInput,
+  type DelegateStrategyInput,
+  type DepositInput,
   type EvaluateSignalPrivateInput,
-  type ExecuteBoundedTradeAsyncInput,
+  type ExecuteBoundedTradeInput,
   type InitAndSealStrategyInput,
-  type InitializeDemoPoolAsyncInput,
-  type InitializeVaultAsyncInput,
+  type InitializeDemoPoolInput,
+  type InitializeVaultInput,
+  type InitPendingOrderInput,
+  type ParsedDelegatePendingOrderInstruction,
   type ParsedDelegateStrategyInstruction,
   type ParsedDepositInstruction,
   type ParsedEvaluateSignalPrivateInstruction,
@@ -84,27 +100,20 @@ import {
   type ParsedInitAndSealStrategyInstruction,
   type ParsedInitializeDemoPoolInstruction,
   type ParsedInitializeVaultInstruction,
+  type ParsedInitPendingOrderInstruction,
+  type ParsedProcessUndelegationInstruction,
+  type ParsedPublishOrderInstruction,
+  type ParsedResetBreakerInstruction,
   type ParsedSimulateMarketMoveInstruction,
   type ParsedUndelegateStrategyInstruction,
   type ParsedWithdrawInstruction,
+  type ProcessUndelegationInput,
+  type PublishOrderInput,
+  type ResetBreakerInput,
   type SimulateMarketMoveInput,
-  type UndelegateStrategyAsyncInput,
-  type WithdrawAsyncInput,
+  type UndelegateStrategyInput,
+  type WithdrawInput,
 } from "../instructions";
-import {
-  findBufferStrategyPda,
-  findDelegationMetadataStrategyPda,
-  findDelegationRecordStrategyPda,
-  findDemoPoolPda,
-  findDepositorPositionPda,
-  findPoolBaseVaultPda,
-  findPoolQuoteVaultPda,
-  findQuoteVaultPda,
-  findStrategyPda,
-  findTargetVaultPda,
-  findVaultPda,
-  findWithdrawDepositorPositionPda,
-} from "../pdas";
 
 export const BLIND_VAULT_PROGRAM_ADDRESS =
   "6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N" as Address<"6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N">;
@@ -112,6 +121,7 @@ export const BLIND_VAULT_PROGRAM_ADDRESS =
 export enum BlindVaultAccount {
   DemoSwapPool,
   DepositorPosition,
+  PendingOrder,
   SealedStrategy,
   VaultState,
 }
@@ -146,6 +156,17 @@ export function identifyBlindVaultAccount(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([37, 33, 135, 93, 153, 120, 206, 95]),
+      ),
+      0,
+    )
+  ) {
+    return BlindVaultAccount.PendingOrder;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([21, 127, 164, 23, 27, 103, 103, 193]),
       ),
       0,
@@ -170,17 +191,58 @@ export function identifyBlindVaultAccount(
   );
 }
 
+export enum BlindVaultEvent {
+  BreakerReset,
+  BreakerTripped,
+}
+
+export function identifyBlindVaultEvent(
+  event: { data: ReadonlyUint8Array } | ReadonlyUint8Array,
+): BlindVaultEvent {
+  const data = "data" in event ? event.data : event;
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([108, 198, 235, 208, 124, 113, 227, 174]),
+      ),
+      0,
+    )
+  ) {
+    return BlindVaultEvent.BreakerReset;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([248, 29, 234, 230, 10, 90, 65, 84]),
+      ),
+      0,
+    )
+  ) {
+    return BlindVaultEvent.BreakerTripped;
+  }
+  throw new Error(
+    "The provided event could not be identified as a blindVault event.",
+  );
+}
+
 export enum BlindVaultInstruction {
-  DelegateStrategy,
-  Deposit,
-  EvaluateSignalPrivate,
-  ExecuteBoundedTrade,
-  InitAndSealStrategy,
-  InitializeDemoPool,
   InitializeVault,
-  SimulateMarketMove,
-  UndelegateStrategy,
+  DelegateStrategy,
+  InitAndSealStrategy,
+  EvaluateSignalPrivate,
+  Deposit,
+  ExecuteBoundedTrade,
   Withdraw,
+  UndelegateStrategy,
+  InitializeDemoPool,
+  SimulateMarketMove,
+  ResetBreaker,
+  InitPendingOrder,
+  DelegatePendingOrder,
+  PublishOrder,
+  ProcessUndelegation,
 }
 
 export function identifyBlindVaultInstruction(
@@ -191,45 +253,23 @@ export function identifyBlindVaultInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([48, 191, 163, 44, 71, 129, 63, 164]),
+      ),
+      0,
+    )
+  ) {
+    return BlindVaultInstruction.InitializeVault;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([64, 128, 185, 199, 116, 186, 103, 213]),
       ),
       0,
     )
   ) {
     return BlindVaultInstruction.DelegateStrategy;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([242, 35, 198, 137, 82, 225, 242, 182]),
-      ),
-      0,
-    )
-  ) {
-    return BlindVaultInstruction.Deposit;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([244, 162, 55, 95, 235, 81, 58, 175]),
-      ),
-      0,
-    )
-  ) {
-    return BlindVaultInstruction.EvaluateSignalPrivate;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([114, 25, 152, 25, 108, 20, 57, 3]),
-      ),
-      0,
-    )
-  ) {
-    return BlindVaultInstruction.ExecuteBoundedTrade;
   }
   if (
     containsBytes(
@@ -246,34 +286,45 @@ export function identifyBlindVaultInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([146, 176, 53, 188, 39, 159, 95, 177]),
+        new Uint8Array([244, 162, 55, 95, 235, 81, 58, 175]),
       ),
       0,
     )
   ) {
-    return BlindVaultInstruction.InitializeDemoPool;
+    return BlindVaultInstruction.EvaluateSignalPrivate;
   }
   if (
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([48, 191, 163, 44, 71, 129, 63, 164]),
+        new Uint8Array([242, 35, 198, 137, 82, 225, 242, 182]),
       ),
       0,
     )
   ) {
-    return BlindVaultInstruction.InitializeVault;
+    return BlindVaultInstruction.Deposit;
   }
   if (
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([135, 132, 189, 182, 88, 147, 142, 8]),
+        new Uint8Array([114, 25, 152, 25, 108, 20, 57, 3]),
       ),
       0,
     )
   ) {
-    return BlindVaultInstruction.SimulateMarketMove;
+    return BlindVaultInstruction.ExecuteBoundedTrade;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([183, 18, 70, 156, 148, 109, 161, 34]),
+      ),
+      0,
+    )
+  ) {
+    return BlindVaultInstruction.Withdraw;
   }
   if (
     containsBytes(
@@ -290,12 +341,78 @@ export function identifyBlindVaultInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([183, 18, 70, 156, 148, 109, 161, 34]),
+        new Uint8Array([146, 176, 53, 188, 39, 159, 95, 177]),
       ),
       0,
     )
   ) {
-    return BlindVaultInstruction.Withdraw;
+    return BlindVaultInstruction.InitializeDemoPool;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([135, 132, 189, 182, 88, 147, 142, 8]),
+      ),
+      0,
+    )
+  ) {
+    return BlindVaultInstruction.SimulateMarketMove;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([76, 102, 147, 41, 41, 213, 230, 221]),
+      ),
+      0,
+    )
+  ) {
+    return BlindVaultInstruction.ResetBreaker;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([159, 35, 206, 249, 192, 127, 8, 225]),
+      ),
+      0,
+    )
+  ) {
+    return BlindVaultInstruction.InitPendingOrder;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([93, 52, 161, 210, 212, 98, 154, 120]),
+      ),
+      0,
+    )
+  ) {
+    return BlindVaultInstruction.DelegatePendingOrder;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([193, 80, 100, 107, 55, 42, 226, 147]),
+      ),
+      0,
+    )
+  ) {
+    return BlindVaultInstruction.PublishOrder;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([196, 28, 41, 206, 48, 37, 51, 167]),
+      ),
+      0,
+    )
+  ) {
+    return BlindVaultInstruction.ProcessUndelegation;
   }
   throw new SolanaError(
     SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_INSTRUCTION,
@@ -307,67 +424,68 @@ export type ParsedBlindVaultInstruction<
   TProgram extends string = "6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N",
 > =
   | ({
+      instructionType: BlindVaultInstruction.InitializeVault;
+    } & ParsedInitializeVaultInstruction<TProgram>)
+  | ({
       instructionType: BlindVaultInstruction.DelegateStrategy;
     } & ParsedDelegateStrategyInstruction<TProgram>)
-  | ({
-      instructionType: BlindVaultInstruction.Deposit;
-    } & ParsedDepositInstruction<TProgram>)
-  | ({
-      instructionType: BlindVaultInstruction.EvaluateSignalPrivate;
-    } & ParsedEvaluateSignalPrivateInstruction<TProgram>)
-  | ({
-      instructionType: BlindVaultInstruction.ExecuteBoundedTrade;
-    } & ParsedExecuteBoundedTradeInstruction<TProgram>)
   | ({
       instructionType: BlindVaultInstruction.InitAndSealStrategy;
     } & ParsedInitAndSealStrategyInstruction<TProgram>)
   | ({
-      instructionType: BlindVaultInstruction.InitializeDemoPool;
-    } & ParsedInitializeDemoPoolInstruction<TProgram>)
+      instructionType: BlindVaultInstruction.EvaluateSignalPrivate;
+    } & ParsedEvaluateSignalPrivateInstruction<TProgram>)
   | ({
-      instructionType: BlindVaultInstruction.InitializeVault;
-    } & ParsedInitializeVaultInstruction<TProgram>)
+      instructionType: BlindVaultInstruction.Deposit;
+    } & ParsedDepositInstruction<TProgram>)
   | ({
-      instructionType: BlindVaultInstruction.SimulateMarketMove;
-    } & ParsedSimulateMarketMoveInstruction<TProgram>)
+      instructionType: BlindVaultInstruction.ExecuteBoundedTrade;
+    } & ParsedExecuteBoundedTradeInstruction<TProgram>)
+  | ({
+      instructionType: BlindVaultInstruction.Withdraw;
+    } & ParsedWithdrawInstruction<TProgram>)
   | ({
       instructionType: BlindVaultInstruction.UndelegateStrategy;
     } & ParsedUndelegateStrategyInstruction<TProgram>)
   | ({
-      instructionType: BlindVaultInstruction.Withdraw;
-    } & ParsedWithdrawInstruction<TProgram>);
+      instructionType: BlindVaultInstruction.InitializeDemoPool;
+    } & ParsedInitializeDemoPoolInstruction<TProgram>)
+  | ({
+      instructionType: BlindVaultInstruction.SimulateMarketMove;
+    } & ParsedSimulateMarketMoveInstruction<TProgram>)
+  | ({
+      instructionType: BlindVaultInstruction.ResetBreaker;
+    } & ParsedResetBreakerInstruction<TProgram>)
+  | ({
+      instructionType: BlindVaultInstruction.InitPendingOrder;
+    } & ParsedInitPendingOrderInstruction<TProgram>)
+  | ({
+      instructionType: BlindVaultInstruction.DelegatePendingOrder;
+    } & ParsedDelegatePendingOrderInstruction<TProgram>)
+  | ({
+      instructionType: BlindVaultInstruction.PublishOrder;
+    } & ParsedPublishOrderInstruction<TProgram>)
+  | ({
+      instructionType: BlindVaultInstruction.ProcessUndelegation;
+    } & ParsedProcessUndelegationInstruction<TProgram>);
 
 export function parseBlindVaultInstruction<TProgram extends string>(
   instruction: Instruction<TProgram> & InstructionWithData<ReadonlyUint8Array>,
 ): ParsedBlindVaultInstruction<TProgram> {
   const instructionType = identifyBlindVaultInstruction(instruction);
   switch (instructionType) {
+    case BlindVaultInstruction.InitializeVault: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BlindVaultInstruction.InitializeVault,
+        ...parseInitializeVaultInstruction(instruction),
+      };
+    }
     case BlindVaultInstruction.DelegateStrategy: {
       assertIsInstructionWithAccounts(instruction);
       return {
         instructionType: BlindVaultInstruction.DelegateStrategy,
         ...parseDelegateStrategyInstruction(instruction),
-      };
-    }
-    case BlindVaultInstruction.Deposit: {
-      assertIsInstructionWithAccounts(instruction);
-      return {
-        instructionType: BlindVaultInstruction.Deposit,
-        ...parseDepositInstruction(instruction),
-      };
-    }
-    case BlindVaultInstruction.EvaluateSignalPrivate: {
-      assertIsInstructionWithAccounts(instruction);
-      return {
-        instructionType: BlindVaultInstruction.EvaluateSignalPrivate,
-        ...parseEvaluateSignalPrivateInstruction(instruction),
-      };
-    }
-    case BlindVaultInstruction.ExecuteBoundedTrade: {
-      assertIsInstructionWithAccounts(instruction);
-      return {
-        instructionType: BlindVaultInstruction.ExecuteBoundedTrade,
-        ...parseExecuteBoundedTradeInstruction(instruction),
       };
     }
     case BlindVaultInstruction.InitAndSealStrategy: {
@@ -377,25 +495,32 @@ export function parseBlindVaultInstruction<TProgram extends string>(
         ...parseInitAndSealStrategyInstruction(instruction),
       };
     }
-    case BlindVaultInstruction.InitializeDemoPool: {
+    case BlindVaultInstruction.EvaluateSignalPrivate: {
       assertIsInstructionWithAccounts(instruction);
       return {
-        instructionType: BlindVaultInstruction.InitializeDemoPool,
-        ...parseInitializeDemoPoolInstruction(instruction),
+        instructionType: BlindVaultInstruction.EvaluateSignalPrivate,
+        ...parseEvaluateSignalPrivateInstruction(instruction),
       };
     }
-    case BlindVaultInstruction.InitializeVault: {
+    case BlindVaultInstruction.Deposit: {
       assertIsInstructionWithAccounts(instruction);
       return {
-        instructionType: BlindVaultInstruction.InitializeVault,
-        ...parseInitializeVaultInstruction(instruction),
+        instructionType: BlindVaultInstruction.Deposit,
+        ...parseDepositInstruction(instruction),
       };
     }
-    case BlindVaultInstruction.SimulateMarketMove: {
+    case BlindVaultInstruction.ExecuteBoundedTrade: {
       assertIsInstructionWithAccounts(instruction);
       return {
-        instructionType: BlindVaultInstruction.SimulateMarketMove,
-        ...parseSimulateMarketMoveInstruction(instruction),
+        instructionType: BlindVaultInstruction.ExecuteBoundedTrade,
+        ...parseExecuteBoundedTradeInstruction(instruction),
+      };
+    }
+    case BlindVaultInstruction.Withdraw: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BlindVaultInstruction.Withdraw,
+        ...parseWithdrawInstruction(instruction),
       };
     }
     case BlindVaultInstruction.UndelegateStrategy: {
@@ -405,11 +530,53 @@ export function parseBlindVaultInstruction<TProgram extends string>(
         ...parseUndelegateStrategyInstruction(instruction),
       };
     }
-    case BlindVaultInstruction.Withdraw: {
+    case BlindVaultInstruction.InitializeDemoPool: {
       assertIsInstructionWithAccounts(instruction);
       return {
-        instructionType: BlindVaultInstruction.Withdraw,
-        ...parseWithdrawInstruction(instruction),
+        instructionType: BlindVaultInstruction.InitializeDemoPool,
+        ...parseInitializeDemoPoolInstruction(instruction),
+      };
+    }
+    case BlindVaultInstruction.SimulateMarketMove: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BlindVaultInstruction.SimulateMarketMove,
+        ...parseSimulateMarketMoveInstruction(instruction),
+      };
+    }
+    case BlindVaultInstruction.ResetBreaker: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BlindVaultInstruction.ResetBreaker,
+        ...parseResetBreakerInstruction(instruction),
+      };
+    }
+    case BlindVaultInstruction.InitPendingOrder: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BlindVaultInstruction.InitPendingOrder,
+        ...parseInitPendingOrderInstruction(instruction),
+      };
+    }
+    case BlindVaultInstruction.DelegatePendingOrder: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BlindVaultInstruction.DelegatePendingOrder,
+        ...parseDelegatePendingOrderInstruction(instruction),
+      };
+    }
+    case BlindVaultInstruction.PublishOrder: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BlindVaultInstruction.PublishOrder,
+        ...parsePublishOrderInstruction(instruction),
+      };
+    }
+    case BlindVaultInstruction.ProcessUndelegation: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BlindVaultInstruction.ProcessUndelegation,
+        ...parseProcessUndelegationInstruction(instruction),
       };
     }
     default:
@@ -426,7 +593,6 @@ export function parseBlindVaultInstruction<TProgram extends string>(
 export type BlindVaultPlugin = {
   accounts: BlindVaultPluginAccounts;
   instructions: BlindVaultPluginInstructions;
-  pdas: BlindVaultPluginPdas;
   identifyAccount: typeof identifyBlindVaultAccount;
   identifyInstruction: typeof identifyBlindVaultInstruction;
   parseInstruction: typeof parseBlindVaultInstruction;
@@ -437,6 +603,8 @@ export type BlindVaultPluginAccounts = {
     SelfFetchFunctions<DemoSwapPoolArgs, DemoSwapPool>;
   depositorPosition: ReturnType<typeof getDepositorPositionCodec> &
     SelfFetchFunctions<DepositorPositionArgs, DepositorPosition>;
+  pendingOrder: ReturnType<typeof getPendingOrderCodec> &
+    SelfFetchFunctions<PendingOrderArgs, PendingOrder>;
   sealedStrategy: ReturnType<typeof getSealedStrategyCodec> &
     SelfFetchFunctions<SealedStrategyArgs, SealedStrategy>;
   vaultState: ReturnType<typeof getVaultStateCodec> &
@@ -444,70 +612,77 @@ export type BlindVaultPluginAccounts = {
 };
 
 export type BlindVaultPluginInstructions = {
+  initializeVault: (
+    input: InitializeVaultInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getInitializeVaultInstruction> &
+    SelfPlanAndSendFunctions;
   delegateStrategy: (
-    input: DelegateStrategyAsyncInput,
+    input: DelegateStrategyInput,
     config?: { programAddress?: Address | HasAddress },
-  ) => ReturnType<typeof getDelegateStrategyInstructionAsync> &
-    SelfPlanAndSendFunctions;
-  deposit: (
-    input: DepositAsyncInput,
-    config?: { programAddress?: Address | HasAddress },
-  ) => ReturnType<typeof getDepositInstructionAsync> & SelfPlanAndSendFunctions;
-  evaluateSignalPrivate: (
-    input: EvaluateSignalPrivateInput,
-    config?: { programAddress?: Address | HasAddress },
-  ) => ReturnType<typeof getEvaluateSignalPrivateInstruction> &
-    SelfPlanAndSendFunctions;
-  executeBoundedTrade: (
-    input: ExecuteBoundedTradeAsyncInput,
-    config?: { programAddress?: Address | HasAddress },
-  ) => ReturnType<typeof getExecuteBoundedTradeInstructionAsync> &
+  ) => ReturnType<typeof getDelegateStrategyInstruction> &
     SelfPlanAndSendFunctions;
   initAndSealStrategy: (
     input: InitAndSealStrategyInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getInitAndSealStrategyInstruction> &
     SelfPlanAndSendFunctions;
-  initializeDemoPool: (
-    input: MakeOptional<InitializeDemoPoolAsyncInput, "payer">,
+  evaluateSignalPrivate: (
+    input: EvaluateSignalPrivateInput,
     config?: { programAddress?: Address | HasAddress },
-  ) => ReturnType<typeof getInitializeDemoPoolInstructionAsync> &
+  ) => ReturnType<typeof getEvaluateSignalPrivateInstruction> &
     SelfPlanAndSendFunctions;
-  initializeVault: (
-    input: InitializeVaultAsyncInput,
+  deposit: (
+    input: DepositInput,
     config?: { programAddress?: Address | HasAddress },
-  ) => ReturnType<typeof getInitializeVaultInstructionAsync> &
+  ) => ReturnType<typeof getDepositInstruction> & SelfPlanAndSendFunctions;
+  executeBoundedTrade: (
+    input: ExecuteBoundedTradeInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getExecuteBoundedTradeInstruction> &
+    SelfPlanAndSendFunctions;
+  withdraw: (
+    input: WithdrawInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getWithdrawInstruction> & SelfPlanAndSendFunctions;
+  undelegateStrategy: (
+    input: UndelegateStrategyInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getUndelegateStrategyInstruction> &
+    SelfPlanAndSendFunctions;
+  initializeDemoPool: (
+    input: MakeOptional<InitializeDemoPoolInput, "payer">,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getInitializeDemoPoolInstruction> &
     SelfPlanAndSendFunctions;
   simulateMarketMove: (
     input: SimulateMarketMoveInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getSimulateMarketMoveInstruction> &
     SelfPlanAndSendFunctions;
-  undelegateStrategy: (
-    input: UndelegateStrategyAsyncInput,
+  resetBreaker: (
+    input: ResetBreakerInput,
     config?: { programAddress?: Address | HasAddress },
-  ) => ReturnType<typeof getUndelegateStrategyInstructionAsync> &
-    SelfPlanAndSendFunctions;
-  withdraw: (
-    input: WithdrawAsyncInput,
+  ) => ReturnType<typeof getResetBreakerInstruction> & SelfPlanAndSendFunctions;
+  initPendingOrder: (
+    input: InitPendingOrderInput,
     config?: { programAddress?: Address | HasAddress },
-  ) => ReturnType<typeof getWithdrawInstructionAsync> &
+  ) => ReturnType<typeof getInitPendingOrderInstruction> &
     SelfPlanAndSendFunctions;
-};
-
-export type BlindVaultPluginPdas = {
-  bufferStrategy: typeof findBufferStrategyPda;
-  delegationRecordStrategy: typeof findDelegationRecordStrategyPda;
-  delegationMetadataStrategy: typeof findDelegationMetadataStrategyPda;
-  strategy: typeof findStrategyPda;
-  depositorPosition: typeof findDepositorPositionPda;
-  demoPool: typeof findDemoPoolPda;
-  poolQuoteVault: typeof findPoolQuoteVaultPda;
-  poolBaseVault: typeof findPoolBaseVaultPda;
-  vault: typeof findVaultPda;
-  quoteVault: typeof findQuoteVaultPda;
-  targetVault: typeof findTargetVaultPda;
-  withdrawDepositorPosition: typeof findWithdrawDepositorPositionPda;
+  delegatePendingOrder: (
+    input: DelegatePendingOrderInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getDelegatePendingOrderInstruction> &
+    SelfPlanAndSendFunctions;
+  publishOrder: (
+    input: PublishOrderInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getPublishOrderInstruction> & SelfPlanAndSendFunctions;
+  processUndelegation: (
+    input: MakeOptional<ProcessUndelegationInput, "payer">,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getProcessUndelegationInstruction> &
+    SelfPlanAndSendFunctions;
 };
 
 export type BlindVaultPluginRequirements = ClientWithRpc<
@@ -531,6 +706,7 @@ export function blindVaultProgram(
             client,
             getDepositorPositionCodec(),
           ),
+          pendingOrder: addSelfFetchFunctions(client, getPendingOrderCodec()),
           sealedStrategy: addSelfFetchFunctions(
             client,
             getSealedStrategyCodec(),
@@ -538,34 +714,18 @@ export function blindVaultProgram(
           vaultState: addSelfFetchFunctions(client, getVaultStateCodec()),
         },
         instructions: {
+          initializeVault: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getInitializeVaultInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           delegateStrategy: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
-              getDelegateStrategyInstructionAsync(input, {
-                programAddress:
-                  instructionConfig?.programAddress ?? config.programAddress,
-              }),
-            ),
-          deposit: (input, instructionConfig) =>
-            addSelfPlanAndSendFunctions(
-              client,
-              getDepositInstructionAsync(input, {
-                programAddress:
-                  instructionConfig?.programAddress ?? config.programAddress,
-              }),
-            ),
-          evaluateSignalPrivate: (input, instructionConfig) =>
-            addSelfPlanAndSendFunctions(
-              client,
-              getEvaluateSignalPrivateInstruction(input, {
-                programAddress:
-                  instructionConfig?.programAddress ?? config.programAddress,
-              }),
-            ),
-          executeBoundedTrade: (input, instructionConfig) =>
-            addSelfPlanAndSendFunctions(
-              client,
-              getExecuteBoundedTradeInstructionAsync(input, {
+              getDelegateStrategyInstruction(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
@@ -578,24 +738,56 @@ export function blindVaultProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          evaluateSignalPrivate: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getEvaluateSignalPrivateInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          deposit: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getDepositInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          executeBoundedTrade: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getExecuteBoundedTradeInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          withdraw: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getWithdrawInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          undelegateStrategy: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getUndelegateStrategyInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           initializeDemoPool: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
-              getInitializeDemoPoolInstructionAsync(
+              getInitializeDemoPoolInstruction(
                 { ...input, payer: input.payer ?? client.payer },
                 {
                   programAddress:
                     instructionConfig?.programAddress ?? config.programAddress,
                 },
               ),
-            ),
-          initializeVault: (input, instructionConfig) =>
-            addSelfPlanAndSendFunctions(
-              client,
-              getInitializeVaultInstructionAsync(input, {
-                programAddress:
-                  instructionConfig?.programAddress ?? config.programAddress,
-              }),
             ),
           simulateMarketMove: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
@@ -605,84 +797,49 @@ export function blindVaultProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
-          undelegateStrategy: (input, instructionConfig) =>
+          resetBreaker: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
-              getUndelegateStrategyInstructionAsync(input, {
+              getResetBreakerInstruction(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
-          withdraw: (input, instructionConfig) =>
+          initPendingOrder: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
-              getWithdrawInstructionAsync(input, {
+              getInitPendingOrderInstruction(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
-        },
-        pdas: {
-          bufferStrategy: (seeds, pdaConfig) =>
-            findBufferStrategyPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          delegationRecordStrategy: (seeds, pdaConfig) =>
-            findDelegationRecordStrategyPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          delegationMetadataStrategy: (seeds, pdaConfig) =>
-            findDelegationMetadataStrategyPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          strategy: (seeds, pdaConfig) =>
-            findStrategyPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          depositorPosition: (seeds, pdaConfig) =>
-            findDepositorPositionPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          demoPool: (seeds, pdaConfig) =>
-            findDemoPoolPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          poolQuoteVault: (seeds, pdaConfig) =>
-            findPoolQuoteVaultPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          poolBaseVault: (seeds, pdaConfig) =>
-            findPoolBaseVaultPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          vault: (seeds, pdaConfig) =>
-            findVaultPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          quoteVault: (seeds, pdaConfig) =>
-            findQuoteVaultPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          targetVault: (seeds, pdaConfig) =>
-            findTargetVaultPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          withdrawDepositorPosition: (seeds, pdaConfig) =>
-            findWithdrawDepositorPositionPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
+          delegatePendingOrder: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getDelegatePendingOrderInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          publishOrder: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getPublishOrderInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          processUndelegation: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getProcessUndelegationInstruction(
+                { ...input, payer: input.payer ?? client.payer.address },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                },
+              ),
+            ),
         },
         identifyAccount: identifyBlindVaultAccount,
         identifyInstruction: identifyBlindVaultInstruction,

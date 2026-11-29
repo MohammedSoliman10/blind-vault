@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS scraped_signals (
   title TEXT,
   extracted_markdown TEXT NOT NULL,
   catalyst_score SMALLINT NOT NULL CHECK (catalyst_score >= 0 AND catalyst_score <= 100),
-  signal_hash CHAR(64) NOT NULL, -- SHA-256 of score + article content
+  signal_hash CHAR(64) NOT NULL, -- SHA-256 of score:url:timestamp (hex)
   summary TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '15 minutes')
@@ -22,7 +22,7 @@ CREATE INDEX IF NOT EXISTS idx_scraped_signals_expires ON scraped_signals(expire
 -- 2. Table: arena_events
 CREATE TABLE IF NOT EXISTS arena_events (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  event_type VARCHAR(50) NOT NULL, -- 'ATTACK_PEEK', 'ATTACK_WITHDRAW', 'ATTACK_OVERSIZED', 'ATTACK_DRAWDOWN', 'TRADE_EXECUTED', 'DEPOSIT', 'EMERGENCY_EXIT'
+  event_type VARCHAR(50) NOT NULL, -- e.g. 'ATTACK_BLOCKED', 'TRADE_EXECUTED', 'SIGNAL_EVALUATED', 'DEPOSIT', 'WITHDRAW', 'GUEST_FAUCET', 'EMERGENCY_EXIT_EXECUTED'
   status VARCHAR(20) NOT NULL, -- 'SUCCESS', 'BLOCKED'
   actor_pubkey VARCHAR(44) NOT NULL,
   vault_pubkey VARCHAR(44) NOT NULL,

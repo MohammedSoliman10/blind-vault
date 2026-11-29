@@ -8,6 +8,7 @@ import { Panel, PanelHeader } from "./ui/Panel";
 import { Button } from "./ui/Button";
 import { Chip } from "./ui/Chip";
 import { cx } from "./ui/cx";
+import { DEMO } from "../lib/solana/demo-addresses";
 
 interface AiTradeViewProps {
   actorAddress: string;
@@ -21,18 +22,18 @@ const SAMPLE_FEEDS = [
   {
     id: "eco-news",
     source: "Solana Foundation",
-    title: "Solana Ecosystem Inflow: Institutional DeFi Volume Surges +42%",
+    title: "Sample source: Solana news page",
     url: "https://solana.com/news",
-    time: "4m ago",
-    sentimentHint: "Bullish catalyst",
+    time: "sample",
+    sentimentHint: "Live page, scored on demand",
   },
   {
     id: "dev-portal",
     source: "Solana Developers",
-    title: "Mainnet Performance Upgrades & Firedancer Validator Rollout",
+    title: "Sample source: Solana developer pages",
     url: "https://solana.com/developers",
-    time: "18m ago",
-    sentimentHint: "Technical alpha",
+    time: "sample",
+    sentimentHint: "Live page, scored on demand",
   },
 ];
 
@@ -47,8 +48,13 @@ export function AiTradeView({ actorAddress, onTradeSuccess, onActionResult }: Ai
     signalHash: string;
     cached: boolean;
     txSignature: string | null;
+    enclaveSignature: string | null;
     explorerUrl: string;
     hashMatched?: boolean;
+    outcome: string;
+    side: "BUY" | "SELL" | "HOLD" | null;
+    guardError: string | null;
+    whyItHappened: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -73,23 +79,29 @@ export function AiTradeView({ actorAddress, onTradeSuccess, onActionResult }: Ai
         signalHash: res.signalHash,
         cached: res.cached,
         txSignature: res.txSignature,
+        enclaveSignature: res.enclaveSignature,
         explorerUrl: res.explorerUrl,
         hashMatched: res.hashMatched,
+        outcome: res.outcome,
+        side: res.side,
+        guardError: res.guardError ?? null,
+        whyItHappened: res.whyItHappened,
       });
 
       setActiveStep(4);
       onActionResult({
-        success: true,
-        blocked: false,
-        proofType: "DEVNET_TX",
+        success: res.tradeExecuted,
+        blocked: res.outcome === "BLOCKED",
+        proofType: res.tradeExecuted ? "DEVNET_TX" : "L1_PREFLIGHT",
         whatYouTried: res.whatYouTried,
         whyItHappened: res.whyItHappened,
+        errorCode: res.guardError ?? undefined,
         errorMessage: res.whyItHappened,
         txSignature: res.txSignature,
         explorerUrl: res.explorerUrl,
       });
 
-      onTradeSuccess();
+      if (res.tradeExecuted) onTradeSuccess();
     } catch (err: any) {
       setError(err.message || "Failed to evaluate news signal");
     } finally {
@@ -102,13 +114,12 @@ export function AiTradeView({ actorAddress, onTradeSuccess, onActionResult }: Ai
 
   const isRealTx = isRealSolanaTxSignature(result?.txSignature);
   const score = result?.catalystScore ?? 50;
-  const isBullish = score >= 50;
-
+  
   const pipelineSteps = [
     { num: 1, name: "Firecrawl Scrape", desc: "Clean markdown web extraction" },
-    { num: 2, name: "Gemini Flash AI", desc: "Institutional sentiment scoring" },
-    { num: 3, name: "SHA-256 Signal Hash", desc: "Tamper-proof payload generation" },
-    { num: 4, name: "L1 20% Cap Check", desc: "Position size clamp validation" },
+    { num: 2, name: "LLM sentiment score", desc: "Gemini Flash-Lite (Groq fallback), off-chain" },
+    { num: 3, name: "SHA-256 signal hash", desc: "Hash + order decision committed in the TDX enclave" },
+    { num: 4, name: "L1 firewall", desc: "20% cap, breaker and replay guard run on Solana" },
   ];
 
   return (
@@ -188,7 +199,7 @@ export function AiTradeView({ actorAddress, onTradeSuccess, onActionResult }: Ai
                 className="field"
               />
               <p className="type-small text-text-2">
-                Scrapes the full article, extracts the key catalysts and executes a bounded trade.
+                Scrapes the article, scores it off-chain, commits the order decision inside the enclave, then the Solana firewall decides whether the trade runs.
               </p>
             </div>
 
@@ -196,7 +207,7 @@ export function AiTradeView({ actorAddress, onTradeSuccess, onActionResult }: Ai
             <div className="border border-line">
               <div className="flex items-center justify-between gap-3 border-b border-line-soft p-4">
                 <span className="type-label">Catalyst execution pipeline</span>
-                <Chip tone="ghost">Enclave protected</Chip>
+                <Chip tone="ghost">Order decided in TDX</Chip>
               </div>
               <ol>
                 {pipelineSteps.map((st, i) => {
@@ -251,7 +262,7 @@ export function AiTradeView({ actorAddress, onTradeSuccess, onActionResult }: Ai
               disabled={loading || !activeUrl}
               icon={<Play className="h-3.5 w-3.5 fill-current" strokeWidth={1.5} />}
             >
-              {loading ? "Evaluating in Intel TDX..." : "Evaluate catalyst and trade"}
+              {loading ? "Scoring and committing order..." : "Evaluate catalyst and trade"}
             </Button>
           </div>
         </Panel>
@@ -262,7 +273,7 @@ export function AiTradeView({ actorAddress, onTradeSuccess, onActionResult }: Ai
         <Panel className="flex min-h-[480px] flex-col p-5 lg:p-6">
           <PanelHeader
             icon={<ShieldCheck className="h-4 w-4" {...ICON} />}
-            title="Intel TDX confidential execution"
+            title="Enclave order decision"
             right={<Chip tone="accent">Active</Chip>}
           />
 
@@ -275,23 +286,27 @@ export function AiTradeView({ actorAddress, onTradeSuccess, onActionResult }: Ai
                     <span className="type-label block text-text-2">Catalyst sentiment score</span>
                     <div className="mt-3 flex flex-wrap items-center gap-4">
                       <span className="num-xl text-accent">{score}/100</span>
-                      {isBullish ? (
-                        <Chip tone="accent">Bullish catalyst: buy USDC/SOL</Chip>
-                      ) : (
+                      {result.side === "BUY" ? (
+                        <Chip tone="accent">Enclave decision: BUY</Chip>
+                      ) : result.side === "SELL" ? (
                         <Chip tone="alert" icon={<AlertTriangle className="h-3 w-3" strokeWidth={2} />}>
-                          Bearish catalyst: short / defensive
+                          Enclave decision: SELL (target tokens back to USDC)
                         </Chip>
+                      ) : result.side === "HOLD" ? (
+                        <Chip tone="ghost">Enclave decision: HOLD</Chip>
+                      ) : (
+                        <Chip tone="ghost">No enclave decision reached</Chip>
                       )}
                     </div>
                   </div>
                   <div className="text-right">
                     <span className="type-label block text-text-2">Order sizing</span>
-                    <span className="type-data mt-2 block text-[14px] font-semibold">15.0% NAV (bounded)</span>
+                    <span className="type-data mt-2 block text-[14px] font-semibold">15.0% NAV, capped at 20% on L1</span>
                   </div>
                 </div>
 
                 <div className="space-y-1.5 border border-line p-4">
-                  <span className="type-label block text-text-2">Enclave sentiment rationale</span>
+                  <span className="type-label block text-text-2">Sentiment rationale (LLM, off-chain)</span>
                   <p className="type-small">{result.summary}</p>
                 </div>
 
@@ -299,52 +314,76 @@ export function AiTradeView({ actorAddress, onTradeSuccess, onActionResult }: Ai
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <span className="type-label text-text-2">Cryptographic signal hash</span>
                     <span className="type-label text-accent">
-                      {result.hashMatched ? "SHA-256 validated & verified on-chain" : "SHA-256 validated"}
+                      {result.hashMatched ? "Matches the committed order" : "SHA-256"}
                     </span>
                   </div>
                   <div className="type-data select-all break-all border border-line-soft p-2.5 font-mono text-xs">
                     {result.signalHash}
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-2.5">
-                    <span className="type-small text-text-2">SealedStrategy.lastSignalHash:</span>
+                    <span className="type-small text-text-2">PendingOrder.signalHash (committed from the enclave):</span>
                     {result.hashMatched ? (
                       <span className="type-label inline-flex items-center gap-1.5 text-accent">
                         <ShieldCheck className="h-3.5 w-3.5 text-accent" {...ICON} />
-                        Verified on-chain (Anchored to Enclave Strategy State)
+                        Matches the order read back from Solana L1
                       </span>
                     ) : (
                       <span className="type-label inline-flex items-center gap-1.5 text-text-2">
-                        Pending Enclave Verification
+                        Not read back from L1
                       </span>
                     )}
                   </div>
                 </div>
 
-                {result.txSignature && (
-                  <div className="space-y-1.5 border border-line p-4">
-                    <div className="flex items-center justify-between">
-                      <span className="type-label block text-text-2">Solana Devnet Settlement</span>
-                      <Chip tone="accent">Confirmed on L1</Chip>
-                    </div>
-                    <div className="type-data select-all break-all font-mono text-xs text-accent">
-                      {result.txSignature}
-                    </div>
+                {/* Row 1: enclave evaluation (TEE RPC only: never linked to Solana Explorer) */}
+                <div className="space-y-1.5 border border-line p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="type-label block text-text-2">Enclave evaluation</span>
+                    <Chip tone="ghost">TEE RPC</Chip>
                   </div>
-                )}
+                  {result.enclaveSignature ? (
+                    <div className="type-data select-all break-all font-mono text-xs">{result.enclaveSignature}</div>
+                  ) : (
+                    <p className="type-small text-text-2">No enclave transaction was produced.</p>
+                  )}
+                  <p className="type-small text-text-2">
+                    This transaction exists on the MagicBlock TEE endpoint only, so a public Solana explorer cannot resolve it.
+                  </p>
+                </div>
+
+                {/* Row 2: the L1 trade. "Confirmed on L1" only for a real, executed trade. */}
+                <div className="space-y-1.5 border border-line p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="type-label block text-text-2">L1 trade</span>
+                    {result.outcome === "EXECUTED" ? (
+                      <Chip tone="accent">Confirmed on L1</Chip>
+                    ) : result.outcome === "BLOCKED" ? (
+                      <Chip tone="alert" icon={<AlertTriangle className="h-3 w-3" strokeWidth={2} />}>
+                        Rejected by guard: {result.guardError ?? "program error"}
+                      </Chip>
+                    ) : (
+                      <Chip tone="ghost">Not attempted</Chip>
+                    )}
+                  </div>
+                  {result.outcome === "EXECUTED" && isRealTx ? (
+                    <div className="type-data select-all break-all font-mono text-xs text-accent">{result.txSignature}</div>
+                  ) : (
+                    <p className="type-small text-text-2">{result.whyItHappened}</p>
+                  )}
+                </div>
               </div>
             ) : (
               <div key="idle" className="space-y-5">
                 <div className="space-y-1.5">
                   <span className="type-label block text-text-2">Autonomous trading desk status</span>
                   <p className="type-small max-w-[56ch] text-text-2">
-                    Waiting for a catalyst. Select a news feed on the left to extract live market
-                    sentiment, compute the model signal and execute a bounded trade on Solana Devnet.
+                    Waiting for a catalyst. Select a news feed on the left to score it, let the enclave commit the order decision and see whether the Solana firewall lets the trade through.
                   </p>
                 </div>
 
                 <dl className="divide-y divide-line-soft border border-line">
                   {[
-                    { k: "AI scoring model", v: "Gemini Flash AI (enclave-verified)", enforced: false },
+                    { k: "AI scoring model", v: "Gemini Flash-Lite, Groq fallback (off-chain)", enforced: false },
                     { k: "Execution venue", v: "Solana Devnet liquidity pool", enforced: false, accent: true },
                     { k: "L1 position clamp", v: "Hard-capped at 20.0% NAV", enforced: true, accent: true },
                     { k: "Circuit breakers", v: "Auto-halt on 5% rolling loss", enforced: true },
@@ -363,17 +402,17 @@ export function AiTradeView({ actorAddress, onTradeSuccess, onActionResult }: Ai
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft pt-4">
-            <span className="type-small text-text-2">Execution settlement</span>
+            <span className="type-small text-text-2">L1 settlement</span>
             <a
               href={
-                result?.explorerUrl ||
-                `https://explorer.solana.com/address/6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N?cluster=devnet`
+                (result?.outcome === "EXECUTED" && result?.explorerUrl) ||
+                `https://explorer.solana.com/address/${DEMO.vault}?cluster=devnet`
               }
               target="_blank"
               rel="noreferrer"
               className="link type-small inline-flex items-center gap-1.5"
             >
-              <span>{isRealTx ? "View on Solana Explorer" : "View program on Explorer"}</span>
+              <span>{result?.outcome === "EXECUTED" && isRealTx ? "View trade on Solana Explorer" : "View vault on Explorer"}</span>
               <ExternalLink className="h-3.5 w-3.5" {...ICON} />
             </a>
           </div>

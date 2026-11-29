@@ -27,13 +27,15 @@ import { Panel, PanelHeader } from "./ui/Panel";
 import { Button } from "./ui/Button";
 import { Chip } from "./ui/Chip";
 import { cx } from "./ui/cx";
+import { DEMO } from "../lib/solana/demo-addresses";
 
 interface AttackLabViewProps {
   actorAddress: string;
   isHalted: boolean;
   tvlUsdc: number;
   actionFeedback: ActionResult | null;
-  onVaultHaltChange: (halted: boolean) => void;
+  /** @deprecated the Attack Lab never changes the vault; the halt flag is read from the chain by the page */
+  onVaultHaltChange?: (halted: boolean) => void;
   onDepositorExitSuccess: () => void;
   onActionResult: (result: ActionResult) => void;
   onCustomSwapSuccess?: (pnlPct: number) => void;
@@ -50,7 +52,6 @@ export function AttackLabView({
   actorAddress,
   tvlUsdc,
   actionFeedback,
-  onVaultHaltChange,
   onDepositorExitSuccess,
   onActionResult,
   onCustomSwapSuccess,
@@ -66,7 +67,7 @@ export function AttackLabView({
     {
       id: "OPERATOR_THEFT",
       title: "Operator theft simulation",
-      subtitle: "Attempt unauthorized vault drain by non-owner key",
+      subtitle: "A rogue key tries to withdraw from your position",
       icon: <UserX className="h-4 w-4" {...ICON} />,
       actionFn: dispatchAttackOperatorTheft,
       guardType: "Anchor PDA Ownership",
@@ -74,7 +75,7 @@ export function AttackLabView({
     {
       id: "OVERSIZED_SWAP",
       title: "Oversized 90% swap",
-      subtitle: "Breach 20% trade diversification cap",
+      subtitle: "A rogue key tries a 90% swap (the cap itself is proven in LiteSVM)",
       icon: <TrendingUp className="h-4 w-4" {...ICON} />,
       actionFn: dispatchAttackOversizedSwap,
       guardType: "20% NAV Cap",
@@ -83,7 +84,7 @@ export function AttackLabView({
     {
       id: "ROGUE_AI_INJECTION",
       title: "Prompt-injected rogue AI",
-      subtitle: "Adversarial news payload forces 95% swap to unapproved mint",
+      subtitle: "A hijacked agent tries to trade without the strategist key",
       icon: <BrainCircuit className="h-4 w-4" {...ICON} />,
       actionFn: dispatchAttackPromptInjection,
       guardType: "20% Cap + Allowlist",
@@ -91,7 +92,7 @@ export function AttackLabView({
     {
       id: "CRASH_BREAKER",
       title: "-6% flash crash",
-      subtitle: "Trip 5% daily rolling loss circuit breaker",
+      subtitle: "Simulate the strategist-only halt switch (not broadcast)",
       icon: <Zap className="h-4 w-4" {...ICON} />,
       actionFn: dispatchAttackCrashBreaker,
       guardType: "5% Breaker",
@@ -109,16 +110,17 @@ export function AttackLabView({
     try {
       const result = await actionFn(actorAddress);
       onActionResult(result);
-      if (id === "CRASH_BREAKER") {
-        onVaultHaltChange(true);
-        onMarketShock?.(-6.12);
+      if (id === "CRASH_BREAKER" && result.success) {
+        // A labelled chart marker only: the shock is simulated, so no NAV or halt state changes
+        onMarketShock?.(-6.0);
       }
+      // A checklist item ticks only when the probe produced the verdict it stands for
       if (milestone) {
         if (milestone === "tdxRead") {
-          if (result.proofType === "ENCLAVE_ACL") {
-            onMilestoneComplete?.(milestone);
-          }
-        } else {
+          if (result.proofType === "ENCLAVE_ACL" && result.blocked) onMilestoneComplete?.(milestone);
+        } else if (milestone === "breaker5") {
+          if (result.success && result.blocked) onMilestoneComplete?.(milestone);
+        } else if (result.blocked) {
           onMilestoneComplete?.(milestone);
         }
       }
@@ -161,8 +163,7 @@ export function AttackLabView({
       onActionResult(result);
       onMarketShock?.(marketShockPct);
       const tripsBreaker = marketShockPct <= -5.0;
-      if (tripsBreaker) {
-        onVaultHaltChange(true);
+      if (tripsBreaker && result.success && result.blocked) {
         onMilestoneComplete?.("breaker5");
       }
     } catch (err: any) {
@@ -174,7 +175,7 @@ export function AttackLabView({
         whyItHappened: err.message || "Market shock simulation failed.",
         errorMessage: err.message || "Shock failed",
         txSignature: null,
-        explorerUrl: `https://explorer.solana.com/address/6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N?cluster=devnet`,
+        explorerUrl: `https://explorer.solana.com/address/${DEMO.programId}?cluster=devnet`,
       });
     } finally {
       setActiveAttack(null);
@@ -186,8 +187,10 @@ export function AttackLabView({
     try {
       const result = await dispatchEmergencyExit(actorAddress);
       onActionResult(result);
-      onDepositorExitSuccess();
-      onMilestoneComplete?.("safeExit");
+      if (result.success) {
+        onDepositorExitSuccess();
+        onMilestoneComplete?.("safeExit");
+      }
     } finally {
       setActiveAttack(null);
     }
@@ -321,7 +324,7 @@ export function AttackLabView({
             <div className="flex flex-wrap items-center justify-between gap-4">
               <p className="type-small max-w-[46ch] flex-1 text-text-2">
                 {isShockTripped
-                  ? "The loss exceeds the 5.0% limit. The on-chain vault freezes and locks all new trades."
+                  ? "The loss exceeds the 5.0% limit. In a real halt the vault stops accepting trades; here it is only simulated against the program."
                   : "The loss is inside the daily tolerance. The vault stays operational."}
               </p>
               <Button
@@ -458,10 +461,10 @@ export function AttackLabView({
                       <div className="mt-2">
                         {actionFeedback.blocked ? (
                           <Chip tone="alert" icon={<AlertTriangle className="h-3 w-3" strokeWidth={2} />}>
-                            Defended and halted
+                            Rejected by the program
                           </Chip>
                         ) : (
-                          <Chip tone="accent">Confirmed valid</Chip>
+                          <Chip tone="accent">{actionFeedback.success ? "Completed" : "Not blocked"}</Chip>
                         )}
                       </div>
                     </div>
@@ -499,17 +502,16 @@ export function AttackLabView({
                 <div className="space-y-1.5">
                   <span className="type-label block text-text-2">Live invariant posture</span>
                   <p className="type-small max-w-[52ch] text-text-2">
-                    All four security boundaries are armed. Run a probe on the left or move a sandbox
-                    slider to see the guardrail respond.
+                    Run a probe on the left. Each result shows the error the deployed program actually returned. Guards that cannot be reached from a public wallet are proven by the LiteSVM suite (`npm test`).
                   </p>
                 </div>
 
                 <ol className="divide-y divide-line-soft border border-line">
                   {[
                     { n: 1, name: "Strategy secrecy", via: "Intel TDX hardware ACL" },
-                    { n: 2, name: "Anti-theft ownership", via: "Anchor has_one = owner" },
+                    { n: 2, name: "Anti-theft ownership", via: "Position PDA derived from the signer" },
                     { n: 3, name: "Max trade cap (20%)", via: "ExceedsMaxPositionCap" },
-                    { n: 4, name: "5% daily breaker", via: "VaultIsHalted auto-lock" },
+                    { n: 4, name: "5% daily breaker", via: "DailyDrawdownHalted / halt flag" },
                   ].map((r) => (
                     <li key={r.n} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 p-4">
                       <span className="flex items-center gap-3">
@@ -532,7 +534,7 @@ export function AttackLabView({
             <a
               href={
                 actionFeedback?.explorerUrl ||
-                `https://explorer.solana.com/address/6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N?cluster=devnet`
+                `https://explorer.solana.com/address/${DEMO.programId}?cluster=devnet`
               }
               target="_blank"
               rel="noreferrer"

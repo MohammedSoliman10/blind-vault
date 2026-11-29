@@ -25,40 +25,12 @@ interface ProofLedgerViewProps {
 
 const ICON = { strokeWidth: 1.5 } as const;
 
-const GENESIS_EVENTS: ArenaEvent[] = [
-  {
-    id: "genesis-0",
-    eventType: "CONTRACT_INITIALIZED",
-    status: "SUCCESS",
-    actor: "AdminAuthority6pDC",
-    vault: DEPLOYED_PROGRAM_ID,
-    txSignature: null,
-    explorerUrl: `https://explorer.solana.com/address/${DEPLOYED_PROGRAM_ID}?cluster=devnet`,
-    errorMessage: "Solana L1 Anchor smart contract deployed with 20% NAV cap, allowlist mint, and 5% breaker.",
-    timestamp: new Date(Date.now() - 3600000 * 2).toISOString(),
-    details: {
-      whatYouTried: "Deployed Blind Vault Anchor smart contract to Solana Devnet.",
-      whyItHappened: "Initialized vault PDA, state accounts, and on-chain risk guardrails.",
-      proofType: "L1_PREFLIGHT",
-    },
-  },
-  {
-    id: "genesis-1",
-    eventType: "TDX_ATTESTATION",
-    status: "SUCCESS",
-    actor: "IntelTDXEnclavePER",
-    vault: DEPLOYED_PROGRAM_ID,
-    txSignature: null,
-    explorerUrl: `https://explorer.solana.com/address/${DEPLOYED_PROGRAM_ID}?cluster=devnet`,
-    errorMessage: "MagicBlock Intel TDX confidential compute hardware enclave attested with ECDSA quote verification.",
-    timestamp: new Date(Date.now() - 3600000).toISOString(),
-    details: {
-      whatYouTried: "Initialized Intel TDX PER hardware enclave for confidential model execution.",
-      whyItHappened: "Attested hardware enclave measurement and sealed strategy parameters.",
-      proofType: "ENCLAVE_ACL",
-    },
-  },
-];
+/**
+ * The ledger only ever shows events that actually happened (relayer-written rows, plus this browser's own
+ * local echoes). It used to start with two invented "genesis" rows (a deployment and a TDX attestation with
+ * made-up timestamps); those were removed so nothing here is fabricated.
+ */
+const GENESIS_EVENTS: ArenaEvent[] = [];
 
 export function ProofLedgerView({ events, onClearTape }: ProofLedgerViewProps) {
   const [filter, setFilter] = useState<string>("ALL");
@@ -70,7 +42,8 @@ export function ProofLedgerView({ events, onClearTape }: ProofLedgerViewProps) {
     if (filter === "ALL") return true;
     if (filter === "BLOCKED") return e.status === "BLOCKED";
     if (filter === "TRADES") return e.eventType === "TRADE_EXECUTED";
-    if (filter === "EXITS") return e.eventType === "EMERGENCY_EXIT_EXECUTED";
+    if (filter === "DEPOSITS") return e.eventType === "DEPOSIT" || e.eventType === "WITHDRAW";
+    if (filter === "EXITS") return e.eventType === "EMERGENCY_EXIT" || e.eventType === "EMERGENCY_EXIT_EXECUTED";
     return true;
   });
 
@@ -89,6 +62,12 @@ export function ProofLedgerView({ events, onClearTape }: ProofLedgerViewProps) {
     if (event.proofType === "DEVNET_TX" && isRealSolanaTxSignature(event.txSignature)) {
       return "Solana Devnet Tx";
     }
+    if (event.proofType === "SIMULATION" || event.details?.proofType === "SIMULATION") {
+      return "Simulation (not broadcast)";
+    }
+    if (event.proofType === "LOCAL_MODEL" || event.details?.proofType === "LOCAL_MODEL") {
+      return "Local calculation";
+    }
     return "Solana L1 Anchor Proof";
   };
 
@@ -102,7 +81,7 @@ export function ProofLedgerView({ events, onClearTape }: ProofLedgerViewProps) {
         <PanelHeader
           icon={<ScrollText className="h-4 w-4" {...ICON} />}
           title="Cryptographic proof ledger"
-          sub="Immutable Solana L1 execution and hardware telemetry tape."
+          sub="Shared event tape. Rows written by the relayer are marked verified; browser-reported rows are not."
           right={
             <div className="flex flex-wrap items-center justify-end gap-3">
               <Segmented
@@ -113,6 +92,7 @@ export function ProofLedgerView({ events, onClearTape }: ProofLedgerViewProps) {
                   { value: "ALL", label: "All", count: allEvents.length },
                   { value: "BLOCKED", label: "Blocked" },
                   { value: "TRADES", label: "Trades" },
+                  { value: "DEPOSITS", label: "Deposits" },
                   { value: "EXITS", label: "Exits" },
                 ]}
               />
@@ -190,6 +170,13 @@ export function ProofLedgerView({ events, onClearTape }: ProofLedgerViewProps) {
                         {evt.status || evt.eventType}
                       </Chip>
                     )}
+                    {evt.verified ? (
+                      <span className="type-label ml-2 text-accent">verified</span>
+                    ) : (
+                      <span className="type-label ml-2 text-text-2">
+                        {evt.source === "client" || evt.details?.source === "client-reported" ? "client-reported" : "this session"}
+                      </span>
+                    )}
                   </span>
 
                   {/* Summary */}
@@ -209,7 +196,7 @@ export function ProofLedgerView({ events, onClearTape }: ProofLedgerViewProps) {
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft pb-3">
                       <span className="type-label flex items-center gap-2">
                         <Code className="h-3.5 w-3.5 text-accent" {...ICON} />
-                        Cryptographic forensic record
+                        Event record
                       </span>
                       <span className="type-data text-text-2">Event ID {evt.id}</span>
                     </div>
@@ -243,14 +230,14 @@ export function ProofLedgerView({ events, onClearTape }: ProofLedgerViewProps) {
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="type-label text-text-2">Signal hash (SHA-256)</span>
                             <span className="type-label text-accent">
-                              {evt.details?.hashMatched ? "Verified on-chain" : "Generated SHA-256"}
+                              {evt.details?.hashMatched ? "Matches the committed order" : "Generated SHA-256"}
                             </span>
                           </div>
                           <span className="type-data mt-1 block break-all font-mono text-xs">{signalHash}</span>
                           <span className="type-small block text-[11px] text-text-2">
                             {evt.details?.hashMatched
-                              ? "Verified against SealedStrategy.last_signal_hash cryptographic commit on-chain"
-                              : "Payload hash computed for tamper-proof evaluation"}
+                              ? "Equals the signal hash in the PendingOrder account read back from Solana L1"
+                              : "Payload hash computed for this evaluation"}
                           </span>
                         </div>
                       )}

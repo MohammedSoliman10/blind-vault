@@ -32,6 +32,7 @@ interface OverviewViewProps {
   quoteBalance?: number;
   targetBalance?: number;
   depositorShares: number;
+  totalShares?: number;
   demoBalance: number;
   chartData: ChartPoint[];
   actionFeedback: ActionResult | null;
@@ -61,6 +62,7 @@ export function OverviewView({
   quoteBalance,
   targetBalance,
   depositorShares,
+  totalShares = 0,
   demoBalance,
   chartData,
   onActionResult,
@@ -77,8 +79,8 @@ export function OverviewView({
   const [teeStatus, setTeeStatus] = useState<{
     quoteVerified: boolean;
     attestationEngine: string;
-    hardwareMemory: string;
     sealedStrategyPda: string;
+    delegated: boolean | null;
     aclBlocked: boolean;
   } | null>(null);
 
@@ -90,8 +92,8 @@ export function OverviewView({
           setTeeStatus({
             quoteVerified: data.quoteVerified,
             attestationEngine: data.attestationEngine,
-            hardwareMemory: data.hardwareMemory,
             sealedStrategyPda: data.sealedStrategyPda,
+            delegated: data.delegated ?? null,
             aclBlocked: data.aclBlocked,
           });
         }
@@ -100,8 +102,9 @@ export function OverviewView({
   }, []);
 
   const numAmount = parseFloat(inputAmount) || 0;
-  const userSharesCount = depositorShares / 1000;
-  const navPerShare = tvlUsdc > 0 && userSharesCount > 0 ? tvlUsdc / userSharesCount : 1.0;
+  const userSharesCount = depositorShares;
+  // NAV per share = vault NAV / vault total shares (it used to divide by the viewer's own shares)
+  const navPerShare = tvlUsdc > 0 && totalShares > 0 ? tvlUsdc / totalShares : 1.0;
 
   const qBal = quoteBalance !== undefined ? quoteBalance : tvlUsdc;
   const tBal = targetBalance !== undefined ? targetBalance : 0;
@@ -151,7 +154,8 @@ export function OverviewView({
     }
   };
 
-  const depositLocked = isHalted && cockpitMode === "deposit";
+  // A halt stops trading only: deposits and withdrawals stay open (the program has no halt check on either).
+  const depositLocked = false;
   const updatedCap =
     (cockpitMode === "deposit" ? tvlUsdc + numAmount : Math.max(0, tvlUsdc - numAmount)) * 0.2;
 
@@ -258,12 +262,12 @@ export function OverviewView({
                 </div>
               </dl>
 
-              {depositLocked && (
+              {isHalted && (
                 <div className="panel-alert flex items-start gap-3 p-4">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" {...ICON} />
                   <p className="type-small">
-                    <strong className="font-semibold">Vault halted.</strong> The 5% rolling-loss circuit
-                    breaker has locked deposits. Withdrawals and the emergency exit stay 100% active.
+                    <strong className="font-semibold">Vault halted.</strong> Trading is paused by the circuit
+                    breaker. Deposits, withdrawals and the emergency exit stay open.
                   </p>
                 </div>
               )}
@@ -299,23 +303,34 @@ export function OverviewView({
             icon={<Lock className="h-4 w-4" {...ICON} />}
             title="Intel TDX enclave"
             right={
-              <Chip tone="accent" icon={<ShieldCheck className="h-3 w-3" strokeWidth={2} />}>
-                Quote verified
-              </Chip>
+              teeStatus === null ? (
+                <Chip tone="ghost">Checking...</Chip>
+              ) : teeStatus.quoteVerified ? (
+                <Chip tone="accent" icon={<ShieldCheck className="h-3 w-3" strokeWidth={2} />}>
+                  Quote verified
+                </Chip>
+              ) : (
+                <Chip tone="alert" icon={<AlertTriangle className="h-3 w-3" strokeWidth={2} />}>
+                  Quote not verified
+                </Chip>
+              )
             }
           />
 
           <dl className="divide-y divide-line-soft">
             <Row label="Attestation engine" value={teeStatus?.attestationEngine || "MagicBlock TDX PER"} />
-            <Row label="Hardware memory" value={teeStatus?.hardwareMemory || "AES-128-XTS encrypted"} accent />
-            <Row label="Strategy protection" value="Hardware PER ACL enforced" />
+            <Row
+              label="Strategy delegated to TEE"
+              value={teeStatus?.delegated === true ? "Yes (read from Solana L1)" : teeStatus?.delegated === false ? "No" : "Unknown"}
+              accent={teeStatus?.delegated === true}
+            />
             <Row
               label="Sealed strategy PDA"
               value={
                 <span className="font-mono text-xs">
                   {teeStatus?.sealedStrategyPda
                     ? `${teeStatus.sealedStrategyPda.slice(0, 6)}...${teeStatus.sealedStrategyPda.slice(-6)}`
-                    : "3Jca...wmwG2"}
+                    : "n/a"}
                 </span>
               }
             />

@@ -6,6 +6,7 @@
  * @see https://github.com/codama-idl/codama
  */
 
+export * from "./delegatePendingOrder";
 export * from "./delegateStrategy";
 export * from "./deposit";
 export * from "./evaluateSignalPrivate";
@@ -13,6 +14,10 @@ export * from "./executeBoundedTrade";
 export * from "./initAndSealStrategy";
 export * from "./initializeDemoPool";
 export * from "./initializeVault";
+export * from "./initPendingOrder";
+export * from "./processUndelegation";
+export * from "./publishOrder";
+export * from "./resetBreaker";
 export * from "./simulateMarketMove";
 export * from "./undelegateStrategy";
 export * from "./withdraw";

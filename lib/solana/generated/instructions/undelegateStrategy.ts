@@ -27,20 +27,18 @@ import {
   type InstructionWithAccounts,
   type InstructionWithData,
   type ReadonlyAccount,
-  type ReadonlySignerAccount,
   type ReadonlyUint8Array,
   type WritableAccount,
+  type WritableSignerAccount,
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
-  getAddressFromResolvedInstructionAccount,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
   type InstructionSignerInput,
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findStrategyPda } from "../pdas";
 import { BLIND_VAULT_PROGRAM_ADDRESS } from "../programs";
 
 export const UNDELEGATE_STRATEGY_DISCRIMINATOR: ReadonlyUint8Array =
@@ -57,6 +55,10 @@ export type UndelegateStrategyInstruction<
   TAccountVault extends string | AccountMeta<string> = string,
   TAccountStrategy extends string | AccountMeta<string> = string,
   TAccountStrategist extends string | AccountMeta<string> = string,
+  TAccountMagicProgram extends string | AccountMeta<string> =
+    "Magic11111111111111111111111111111111111111",
+  TAccountMagicContext extends string | AccountMeta<string> =
+    "MagicContext1111111111111111111111111111111",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -69,9 +71,15 @@ export type UndelegateStrategyInstruction<
         ? WritableAccount<TAccountStrategy>
         : TAccountStrategy,
       TAccountStrategist extends string
-        ? ReadonlySignerAccount<TAccountStrategist> &
+        ? WritableSignerAccount<TAccountStrategist> &
             AccountSignerMeta<TAccountStrategist>
         : TAccountStrategist,
+      TAccountMagicProgram extends string
+        ? ReadonlyAccount<TAccountMagicProgram>
+        : TAccountMagicProgram,
+      TAccountMagicContext extends string
+        ? WritableAccount<TAccountMagicContext>
+        : TAccountMagicContext,
       ...TRemainingAccounts,
     ]
   >;
@@ -105,135 +113,36 @@ export function getUndelegateStrategyInstructionDataCodec(): FixedSizeCodec<
   );
 }
 
-export type UndelegateStrategyAsyncInput<
-  TAccountVault extends InstructionAccountInput = InstructionAccountInput,
-  TAccountStrategy extends InstructionAccountInput = InstructionAccountInput,
-  TAccountStrategist extends InstructionSignerInput = InstructionSignerInput,
-> = {
-  vault: TAccountVault;
-  strategy?: TAccountStrategy;
-  strategist: TAccountStrategist;
-};
-
-export async function getUndelegateStrategyInstructionAsync<
-  TAccountVault extends InstructionAccountInput,
-  TAccountStrategy extends InstructionAccountInput,
-  TAccountStrategist extends InstructionSignerInput,
-  TProgramAddress extends Address = typeof BLIND_VAULT_PROGRAM_ADDRESS,
->(
-  input: UndelegateStrategyAsyncInput<
-    TAccountVault,
-    TAccountStrategy,
-    TAccountStrategist
-  >,
-  config?: {
-    programAddress?: TProgramAddress | { readonly address: TProgramAddress };
-  },
-): Promise<
-  UndelegateStrategyInstruction<
-    TProgramAddress,
-    ResolvedInstructionAccountMeta<
-      TAccountVault,
-      InstructionAccountInputAddress<TAccountVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountStrategy,
-      InstructionAccountInputAddress<TAccountStrategy>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountStrategist,
-      InstructionAccountInputAddress<TAccountStrategist>
-    >
-  >
-> {
-  // Program address.
-  const programAddressInput =
-    config?.programAddress ?? BLIND_VAULT_PROGRAM_ADDRESS;
-  const programAddress =
-    typeof programAddressInput === "string"
-      ? programAddressInput
-      : programAddressInput.address;
-
-  // Account meta helper.
-  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
-
-  // Original accounts.
-  const originalAccounts = {
-    vault: { value: input.vault ?? null, isSigner: false, isWritable: false },
-    strategy: {
-      value: input.strategy ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    strategist: {
-      value: input.strategist ?? null,
-      isSigner: true,
-      isWritable: false,
-    },
-  };
-  const accounts = originalAccounts as Record<
-    keyof typeof originalAccounts,
-    ResolvedInstructionAccount
-  >;
-
-  // Resolve default values.
-  if (!accounts.strategy.value) {
-    accounts.strategy.value = await findStrategyPda(
-      {
-        vault: getAddressFromResolvedInstructionAccount(
-          "vault",
-          accounts.vault.value,
-        ),
-      },
-      { programAddress },
-    );
-  }
-
-  return Object.freeze({
-    accounts: [
-      getAccountMeta("vault", accounts.vault),
-      getAccountMeta("strategy", accounts.strategy),
-      getAccountMeta("strategist", accounts.strategist),
-    ],
-    data: getUndelegateStrategyInstructionDataEncoder().encode({}),
-    programAddress,
-  } as UndelegateStrategyInstruction<
-    TProgramAddress,
-    ResolvedInstructionAccountMeta<
-      TAccountVault,
-      InstructionAccountInputAddress<TAccountVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountStrategy,
-      InstructionAccountInputAddress<TAccountStrategy>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountStrategist,
-      InstructionAccountInputAddress<TAccountStrategist>
-    >
-  >);
-}
-
 export type UndelegateStrategyInput<
   TAccountVault extends InstructionAccountInput = InstructionAccountInput,
   TAccountStrategy extends InstructionAccountInput = InstructionAccountInput,
   TAccountStrategist extends InstructionSignerInput = InstructionSignerInput,
+  TAccountMagicProgram extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountMagicContext extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   vault: TAccountVault;
   strategy: TAccountStrategy;
   strategist: TAccountStrategist;
+  magicProgram?: TAccountMagicProgram;
+  magicContext?: TAccountMagicContext;
 };
 
 export function getUndelegateStrategyInstruction<
   TAccountVault extends InstructionAccountInput,
   TAccountStrategy extends InstructionAccountInput,
   TAccountStrategist extends InstructionSignerInput,
+  TAccountMagicProgram extends InstructionAccountInput,
+  TAccountMagicContext extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BLIND_VAULT_PROGRAM_ADDRESS,
 >(
   input: UndelegateStrategyInput<
     TAccountVault,
     TAccountStrategy,
-    TAccountStrategist
+    TAccountStrategist,
+    TAccountMagicProgram,
+    TAccountMagicContext
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -251,6 +160,14 @@ export function getUndelegateStrategyInstruction<
   ResolvedInstructionAccountMeta<
     TAccountStrategist,
     InstructionAccountInputAddress<TAccountStrategist>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountMagicProgram,
+    InstructionAccountInputAddress<TAccountMagicProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountMagicContext,
+    InstructionAccountInputAddress<TAccountMagicContext>
   >
 > {
   // Program address.
@@ -275,7 +192,17 @@ export function getUndelegateStrategyInstruction<
     strategist: {
       value: input.strategist ?? null,
       isSigner: true,
+      isWritable: true,
+    },
+    magicProgram: {
+      value: input.magicProgram ?? null,
+      isSigner: false,
       isWritable: false,
+    },
+    magicContext: {
+      value: input.magicContext ?? null,
+      isSigner: false,
+      isWritable: true,
     },
   };
   const accounts = originalAccounts as Record<
@@ -283,11 +210,23 @@ export function getUndelegateStrategyInstruction<
     ResolvedInstructionAccount
   >;
 
+  // Resolve default values.
+  if (!accounts.magicProgram.value) {
+    accounts.magicProgram.value =
+      "Magic11111111111111111111111111111111111111" as Address<"Magic11111111111111111111111111111111111111">;
+  }
+  if (!accounts.magicContext.value) {
+    accounts.magicContext.value =
+      "MagicContext1111111111111111111111111111111" as Address<"MagicContext1111111111111111111111111111111">;
+  }
+
   return Object.freeze({
     accounts: [
       getAccountMeta("vault", accounts.vault),
       getAccountMeta("strategy", accounts.strategy),
       getAccountMeta("strategist", accounts.strategist),
+      getAccountMeta("magicProgram", accounts.magicProgram),
+      getAccountMeta("magicContext", accounts.magicContext),
     ],
     data: getUndelegateStrategyInstructionDataEncoder().encode({}),
     programAddress,
@@ -304,6 +243,14 @@ export function getUndelegateStrategyInstruction<
     ResolvedInstructionAccountMeta<
       TAccountStrategist,
       InstructionAccountInputAddress<TAccountStrategist>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountMagicProgram,
+      InstructionAccountInputAddress<TAccountMagicProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountMagicContext,
+      InstructionAccountInputAddress<TAccountMagicContext>
     >
   >);
 }
@@ -317,6 +264,8 @@ export type ParsedUndelegateStrategyInstruction<
     vault: TAccountMetas[0];
     strategy: TAccountMetas[1];
     strategist: TAccountMetas[2];
+    magicProgram: TAccountMetas[3];
+    magicContext: TAccountMetas[4];
   };
   data: UndelegateStrategyInstructionData;
 };
@@ -329,12 +278,12 @@ export function parseUndelegateStrategyInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedUndelegateStrategyInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 3) {
+  if (instruction.accounts.length < 5) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 3,
+        expectedAccountMetas: 5,
       },
     );
   }
@@ -350,6 +299,8 @@ export function parseUndelegateStrategyInstruction<
       vault: getNextAccount(),
       strategy: getNextAccount(),
       strategist: getNextAccount(),
+      magicProgram: getNextAccount(),
+      magicContext: getNextAccount(),
     },
     data: getUndelegateStrategyInstructionDataDecoder().decode(
       instruction.data,
