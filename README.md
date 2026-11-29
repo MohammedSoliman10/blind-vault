@@ -10,16 +10,30 @@
 
 Strategy parameters sealed in a MagicBlock Intel TDX enclave. Custody and risk limits enforced by an Anchor program on Solana.
 
-[Live demo](https://blind-vault-main.vercel.app) · [Program on Explorer](https://explorer.solana.com/address/6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N?cluster=devnet) · Demo video: _(add link before submitting)_
+[Live demo](https://blind-vault-main.vercel.app) · [Demo video](https://youtu.be/4O4moV8jt0o) · [Program on Explorer](https://explorer.solana.com/address/6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N?cluster=devnet) · [Releases](https://github.com/MohammedSoliman10/blind-vault/releases)
 
-![License](https://img.shields.io/badge/license-MIT-blue) ![Network](https://img.shields.io/badge/network-Solana%20Devnet-9945FF) ![Tests](https://img.shields.io/badge/LiteSVM%20program%20tests-21%2F21-brightgreen) ![API tests](https://img.shields.io/badge/API%20tests-28%2F28-brightgreen)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Network](https://img.shields.io/badge/network-Solana%20Devnet-9945FF)](https://explorer.solana.com/address/6pDCJuSSzoQCJLtySBf5DqEkSmoFBSDExzjmxWsaDD5N?cluster=devnet)
+[![Release](https://img.shields.io/github/v/release/MohammedSoliman10/blind-vault?color=blue&label=release)](https://github.com/MohammedSoliman10/blind-vault/releases)
+[![LiteSVM tests](https://img.shields.io/badge/LiteSVM%20tests-21%2F21-brightgreen)](tests/blind_vault.spec.ts)
+[![API tests](https://img.shields.io/badge/API%20tests-28%2F28-brightgreen)](tests/api.spec.ts)
+[![Demo video](https://img.shields.io/badge/demo-video-red?logo=youtube)](https://youtu.be/4O4moV8jt0o)
 
 </div>
 
 ---
 
+## Demo
+
+[![Watch the 2-minute Blind Vault demo](https://img.youtube.com/vi/4O4moV8jt0o/hqdefault.jpg)](https://youtu.be/4O4moV8jt0o)
+
+**▶ [Watch the 2-minute demo on YouTube](https://youtu.be/4O4moV8jt0o)**
+
+---
+
 ## Contents
 
+- [Demo](#demo)
 1. [What it is](#1-what-it-is)
 2. [Try it in two minutes](#2-try-it-in-two-minutes)
 3. [Links and addresses](#3-links-and-addresses)
@@ -35,7 +49,7 @@ Strategy parameters sealed in a MagicBlock Intel TDX enclave. Custody and risk l
 13. [Before vs. during the hackathon](#13-before-vs-during-the-hackathon)
 14. [Honest notes and known limitations](#14-honest-notes-and-known-limitations)
 15. [Path to mainnet](#15-path-to-mainnet)
-16. [Tech stack, repo layout and credits](#16-tech-stack-repo-layout-and-credits)
+16. [Tech stack, packages, releases and credits](#16-tech-stack-packages-releases-and-credits)
 
 ---
 
@@ -463,9 +477,44 @@ Roadmap items, not claims about the current build.
 
 ---
 
-## 16. Tech stack, repo layout and credits
+## 16. Tech stack, packages, releases and credits
 
-**Stack.** Solana, Anchor 1.1.2 (Rust), MagicBlock Ephemeral Rollups SDK (Intel TDX PER), Next.js 15, React 19, Tailwind CSS, `@coral-xyz/anchor`, `@solana/web3.js`, `@solana/kit` with a Codama-generated client, Solana wallet adapter, Supabase (Postgres and Realtime), Firecrawl, Google Gemini, Groq, LiteSVM, Vercel.
+### Tech stack
+
+| Layer | Technology |
+| :--- | :--- |
+| Smart contract | Rust, Anchor 1.1.2, Solana Devnet |
+| Privacy / TEE | MagicBlock Ephemeral Rollups SDK, Intel TDX Private Ephemeral Rollup |
+| Frontend | Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS 3 |
+| Solana clients | `@solana/web3.js`, `@solana/kit`, `@coral-xyz/anchor`, Codama-generated client, wallet adapter |
+| Backend / data | Vercel serverless routes, Supabase Postgres + Realtime |
+| AI pipeline | Firecrawl (scrape), Google Gemini, Groq (fallback) |
+| Testing / tooling | LiteSVM (21 exploit tests), ts-node API suite (28 tests), ESLint, GitHub Actions |
+| Deploy | Vercel (web), Solana Devnet (program) |
+
+### Key packages
+
+| Package | Purpose |
+| :--- | :--- |
+| `next`, `react`, `react-dom` | Dashboard and serverless API routes |
+| `@coral-xyz/anchor` | Program client and IDL bindings |
+| `@solana/web3.js`, `@solana/kit` | Transactions, accounts, RPC |
+| `@solana/wallet-adapter-*` | Wallet connection |
+| `@magicblock-labs/ephemeral-rollups-sdk` | Intel TDX PER delegation, auth and ACL |
+| `@supabase/supabase-js` | Ledger, signal cache and durable rate limits |
+| `@solana/spl-token` | Demo USDC minting and transfers |
+| `litesvm` | In-process program tests |
+| `tailwindcss`, `lucide-react`, `motion`, `@number-flow/react` | UI system and motion |
+
+The full dependency list is in [`package.json`](package.json).
+
+### Releases
+
+| Version | Date | Highlights |
+| :--- | :--- | :--- |
+| `v1.0.0` | 29 Nov 2026 | Hackathon submission: 14-instruction Anchor program, MagicBlock Intel TDX PER, AI signal pipeline, Attack Lab, Proof Ledger, 21 LiteSVM + 28 API tests, live Devnet demo |
+
+See [GitHub Releases](https://github.com/MohammedSoliman10/blind-vault/releases) for notes and tags.
 
 **Layout**
 

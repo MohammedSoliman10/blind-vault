@@ -1,7 +1,30 @@
 {
   "name": "blind-vault",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
+  "description": "A hedge fund you can verify, not see. Private AI strategy in a MagicBlock Intel TDX enclave with public custody and risk limits enforced by an Anchor program on Solana.",
+  "license": "MIT",
+  "author": "Mohammed Soliman",
+  "homepage": "https://blind-vault-main.vercel.app",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MohammedSoliman10/blind-vault.git"
+  },
+  "bugs": {
+    "url": "https://github.com/MohammedSoliman10/blind-vault/issues"
+  },
+  "keywords": [
+    "solana",
+    "anchor",
+    "magicblock",
+    "intel-tdx",
+    "defi",
+    "vault",
+    "ai-agents",
+    "privacy",
+    "nextjs",
+    "hackathon"
+  ],
   "scripts": {
     "dev": "next dev",
     "build": "next build",
