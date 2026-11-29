@@ -281,8 +281,9 @@ export default function ArenaPage() {
     try {
       const session = getOrCreateGuestWallet();
       const res = await requestDemoFaucet(session.publicKey);
-      if (res.success && res.newBalance !== undefined) {
-        setDemoBalance(res.newBalance);
+      if (res.success) {
+        // Always re-read the on-chain balance instead of trusting an optimistic value,
+        // so a repeat (idempotent) faucet click cannot make the UI flicker up and back down.
         await hydrateOnChainState(guestPubkey);
         emitArenaEvent({
           eventType: "GUEST_FAUCET",
@@ -290,7 +291,9 @@ export default function ArenaPage() {
           actor: guestPubkey,
           vault: DEPLOYED_PROGRAM_ID,
           txSignature: res.signature || null,
-          errorMessage: "Faucet airdropped +1,000 Demo USDC to guest identity.",
+          errorMessage: res.alreadyGranted
+            ? "Guest session already funded; faucet grant is idempotent (no new mint)."
+            : "Faucet airdropped +1,000 Demo USDC to guest identity.",
           timestamp: new Date().toISOString(),
           details: {
             whatYouTried: "Requested +1,000 Demo USDC on-chain guest faucet airdrop.",

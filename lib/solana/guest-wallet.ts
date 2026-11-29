@@ -105,6 +105,7 @@ export async function requestDemoFaucet(guestPubkey: PublicKey): Promise<{
   success: boolean;
   signature?: string;
   newBalance?: number;
+  alreadyGranted?: boolean;
   error?: string;
 }> {
   const controller = new AbortController();
@@ -126,13 +127,28 @@ export async function requestDemoFaucet(guestPubkey: PublicKey): Promise<{
       return { success: false, error: data.error || `Faucet error ${res.status}` };
     }
 
+    const txSignature = data.txSignature || data.signature;
+
+    // The faucet is idempotent: a repeat call for the same pubkey mints nothing.
+    // Only advance the cached balance when tokens were actually minted.
+    if (data.alreadyGranted) {
+      const currentBalance = typeof window !== "undefined"
+        ? parseFloat(localStorage.getItem(STORAGE_KEY_BALANCE) || "0")
+        : 0;
+      return {
+        success: true,
+        alreadyGranted: true,
+        signature: txSignature,
+        newBalance: currentBalance,
+      };
+    }
+
     const currentBalance = typeof window !== "undefined"
       ? parseFloat(localStorage.getItem(STORAGE_KEY_BALANCE) || "0")
       : 0;
-    const newBalance = currentBalance + DEFAULT_GUEST_USDC;
+    const newBalance = currentBalance + (data.airdropAmount ?? DEFAULT_GUEST_USDC);
     setGuestDemoBalance(newBalance);
 
-    const txSignature = data.txSignature || data.signature;
     return {
       success: true,
       signature: txSignature,
