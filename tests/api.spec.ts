@@ -523,20 +523,23 @@ async function runTests() {
     recordPass("5.1 Rotating X-Forwarded-For values no longer bypass the per-IP limit (25 requests -> 10 ok, 15 limited)");
   }
 
-  // 5.2 faucet: one grant per pubkey
+  // 5.2 faucet: each call mints 1,000 up to the per-key cap (10 calls)
   {
     resetRateLimitStore();
     const wallet = Keypair.generate().publicKey.toBase58();
-    const first = await sponsorTxHandler(createMockRequest("/api/sponsor-tx", "POST", { actionType: "GUEST_FAUCET", userPublicKey: wallet }, { "x-real-ip": "203.0.113.60" }));
-    const firstJson = await first.json();
-    assert.strictEqual(first.status, 200);
-    assert.strictEqual(firstJson.airdropAmount, 1000);
-    const second = await sponsorTxHandler(createMockRequest("/api/sponsor-tx", "POST", { actionType: "GUEST_FAUCET", userPublicKey: wallet }, { "x-real-ip": "203.0.113.61" }));
-    const secondJson = await second.json();
-    assert.strictEqual(second.status, 200);
-    assert.strictEqual(secondJson.alreadyGranted, true);
-    assert.strictEqual(secondJson.airdropAmount, 0, "a second request for the same wallet mints nothing");
-    recordPass("5.2 Faucet grants one mint per pubkey; a repeat request mints nothing");
+    for (let i = 0; i < 10; i++) {
+      const res = await sponsorTxHandler(
+        createMockRequest("/api/sponsor-tx", "POST", { actionType: "GUEST_FAUCET", userPublicKey: wallet }, { "x-real-ip": `203.0.113.${60 + i}` })
+      );
+      const json = await res.json();
+      assert.strictEqual(res.status, 200, `faucet call ${i + 1} should be allowed`);
+      assert.strictEqual(json.airdropAmount, 1000, "each allowed call mints 1,000");
+    }
+    const capped = await sponsorTxHandler(
+      createMockRequest("/api/sponsor-tx", "POST", { actionType: "GUEST_FAUCET", userPublicKey: wallet }, { "x-real-ip": "203.0.113.90" })
+    );
+    assert.strictEqual(capped.status, 429, "the 11th call for the same wallet is capped");
+    recordPass("5.2 Faucet mints 1,000 per call up to the per-key cap (10 calls), then refuses");
   }
 
   // 5.3 faucet FAILS CLOSED when the durable store errors; the global budget is enforced

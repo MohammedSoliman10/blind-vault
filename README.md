@@ -266,7 +266,7 @@ The route is limited to 10 requests per minute per IP and a global daily budget 
 
 - **Guest sessions.** A guest keypair is generated in the browser and kept in `localStorage`. The sandbox actions (deposit, withdraw, exit) are always signed by this guest key. A connected wallet is shown for identity only; it does not sign sandbox transactions.
 - **`/api/sponsor-tx`** is the relayer. It:
-  - mints Demo USDC to a guest's token account (`GUEST_FAUCET`): one grant per pubkey, plus global hourly (500) and daily (2,000) budgets. The faucet **fails closed** if the limiter store is unavailable;
+  - mints Demo USDC to a guest's token account (`GUEST_FAUCET`): 1,000 per call, up to 10 calls per pubkey (10,000 total), plus global hourly (500) and daily (2,000) budgets. The faucet **fails closed** if the limiter store is unavailable;
   - co-signs and broadcasts client-built transactions as fee payer under a strict policy (`lib/server/relay-policy.ts`, see below);
   - performs the operator-only actions (`EXECUTE_BOUNDED_TRADE`, `MARKET_SHOCK`), which never accept a client-supplied transaction;
   - rate limits per trusted client IP (10 per minute; the caller-controlled leftmost `X-Forwarded-For` value is ignored) and per wallet (20 sponsored transactions per hour), using a Supabase-backed atomic limiter (migration 003) with an in-memory fallback.
@@ -420,7 +420,7 @@ The hackathon runs 27 to 29 November 2026. The repository history is the source 
 A security and honesty review of the pre-hackathon build was done during the event, with an AI coding assistant (Claude) writing the changes from a reviewer's written brief and the author directing and checking them. Everything below is **new work after the pre-hackathon snapshot**; [FIXES.md](FIXES.md) lists each item with its status and test.
 
 - Program: strategist-only `simulate_market_move`, governed `reset_breaker`, the public `PendingOrder` flow (`init_pending_order`, `delegate_pending_order`, `publish_order`), real `undelegate_strategy` and the `#[ephemeral]` callback, a sell leg, orders bound to the committed side and size, dual-asset NAV for deposits and withdrawals, virtual shares, pool fees and `InvalidAmount`.
-- Relayer: instruction-level co-sign policy, trusted-IP and durable rate limits, idempotent faucet with budgets, fail-closed faucet and paid-scrape budgets, no mock success outside tests.
+- Relayer: instruction-level co-sign policy, trusted-IP and durable rate limits, repeatable faucet (1,000 per call, capped per key) with global budgets, fail-closed faucet and paid-scrape budgets, no mock success outside tests.
 - Ledger: server-written verified rows, guest-token authenticated client rows, provenance columns, one row per signature.
 - UI and docs: removal of fabricated data and logs, honest trade and probe results, derived demo addresses, README, BUILD_LOG and spec corrections, CI.
 - Tests: 21 LiteSVM tests (was 8) and 28 API tests (was 11).

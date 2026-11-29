@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { checkRateLimitDurable, claimFaucetGrant, getTrustedClientIp } from "../../../lib/server/rate-limit";
+import { checkRateLimitDurable, getTrustedClientIp } from "../../../lib/server/rate-limit";
 import {
   validateTransactionAllowlist,
   getSponsorKeypair,
@@ -25,6 +25,9 @@ const SERVER_BUILT_ACTIONS = new Set(["GUEST_FAUCET", "EXECUTE_BOUNDED_TRADE", "
 
 const FAUCET_HOURLY_BUDGET = 500;
 const FAUCET_DAILY_BUDGET = 2000;
+// Each faucet call mints 1,000 Demo USDC. A guest key may call it up to this many times (demo-friendly,
+// still bounded); the global hourly/daily budgets remain the hard ceiling.
+const FAUCET_PER_KEY_LIMIT = 10;
 // Sponsored client transactions per wallet per hour. The brief suggested 3; 20 lets a judge deposit, trade,
 // withdraw and retry without hitting a wall, while still bounding what one key can make the sponsor pay for.
 const WALLET_HOURLY_LIMIT = 20;
@@ -40,20 +43,19 @@ function parsePublicKey(value: unknown): PublicKey | null {
 
 /**
  * Faucet gate. FAIL CLOSED: if the durable store errors, nothing is minted.
- * Order: global hourly budget, global daily budget, then the per-pubkey one-time grant.
+ * Order: global hourly budget, global daily budget, then the per-pubkey call cap.
+ * Each allowed call mints 1,000 Demo USDC, so a guest can top up repeatedly up to the cap.
  */
 async function faucetAllowed(pubkey: string): Promise<{ ok: true; alreadyGranted: boolean } | { ok: false; reason: string }> {
   const hour = await checkRateLimitDurable("faucet:mints:hour", FAUCET_HOURLY_BUDGET, 3_600_000, { failClosed: true });
   if (!hour.allowed) return { ok: false, reason: "The demo faucet is at its hourly cap. Try again later." };
   const day = await checkRateLimitDurable("faucet:mints:day", FAUCET_DAILY_BUDGET, 86_400_000, { failClosed: true });
   if (!day.allowed) return { ok: false, reason: "The demo faucet is at its daily cap. Try again later." };
-  try {
-    const grant = await claimFaucetGrant(pubkey);
-    return { ok: true, alreadyGranted: grant === "exists" };
-  } catch (err: any) {
-    console.warn("Faucet grant store unavailable, refusing to mint:", err?.message || err);
-    return { ok: false, reason: "The demo faucet is temporarily unavailable. Try again later." };
+  const perKey = await checkRateLimitDurable(`faucet:pubkey:${pubkey}`, FAUCET_PER_KEY_LIMIT, 30 * 24 * 3_600_000, { failClosed: true });
+  if (!perKey.allowed) {
+    return { ok: false, reason: "This guest key has reached its Demo USDC faucet limit. Reset the session for a new key." };
   }
+  return { ok: true, alreadyGranted: false };
 }
 
 export async function POST(req: NextRequest) {
