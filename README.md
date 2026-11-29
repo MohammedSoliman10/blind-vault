@@ -1,6 +1,8 @@
 <div align="center">
 
-<img src="images/blind-vault-logo.svg" alt="Blind Vault logo" width="360" />
+<img src="PROJECT-IMAGE.jpeg" alt="Blind Vault" width="100%" />
+
+<img src="images/blind-vault-logo.svg" alt="Blind Vault logo" width="200" />
 
 # Blind Vault
 
